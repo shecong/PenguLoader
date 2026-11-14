@@ -1,4 +1,5 @@
 import { rcp, socket } from './rcp';
+import { native } from './api/native';
 
 const plugins = window.Pengu.plugins
 
@@ -38,6 +39,8 @@ if ('disabledPlugins' in window.Pengu) {
 }
 
 async function loadPlugin(entry: string) {
+  // std::filesystem::path emits backslashes on Windows; URLs and plugin IDs use slashes.
+  entry = entry.replace(/\\/g, '/');
   let stage = 'load';
   try {
     // Acquire plugin
@@ -53,6 +56,12 @@ async function loadPlugin(entry: string) {
       if (pluginName) {
         const meta = { name: pluginName };
         initContext['meta'] = meta;
+      }
+      if (pluginName === 'lol-game-assistant-visuals') {
+        initContext['visualControl'] = {
+          readConfig: () => native.ReadAssistantVisualConfig(),
+          reportStatus: (data: string) => native.WriteAssistantVisualStatus(data),
+        };
       }
       await plugin.init(initContext);
     }

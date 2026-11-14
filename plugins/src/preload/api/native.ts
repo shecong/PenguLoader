@@ -5,6 +5,8 @@ export const native: Native = window.__native;
 delete window.__native;
 
 interface Native {
+  ReadAssistantVisualConfig: () => string;
+  WriteAssistantVisualStatus: (data: string) => boolean;
   OpenDevTools: () => void;
   OpenPluginsFolder: (path?: string) => boolean;
   ReloadClient: () => void;

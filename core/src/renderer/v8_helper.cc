@@ -84,8 +84,58 @@ static V8Value *v8_set_window_theme(V8Value *const *args, int argc)
     return nullptr;
 }
 
+// A fixed, bounded bridge for sc assistant. No caller-controlled filesystem paths.
+static V8Value *v8_read_assistant_config(V8Value *const *args, int argc)
+{
+    cef_string_t json{};
+    auto source = config::plugins_dir() / "lol-game-assistant-visuals" / "settings.json";
+    std::error_code ec;
+    auto size = std::filesystem::file_size(source, ec);
+    if (!ec && size <= 65536) {
+        void *buffer = nullptr; size_t length = 0;
+        if (file::read_file(source, &buffer, &length)) {
+            cef_string_from_utf8((char *)buffer, length, &json);
+            free(buffer);
+        }
+    }
+    auto result = V8Value::string(&json);
+    cef_string_clear(&json);
+    return result;
+}
+
+static V8Value *v8_write_assistant_status(V8Value *const *args, int argc)
+{
+    bool ok = false;
+    if (argc > 0 && args[0]->isString()) {
+        CefScopedStr json = args[0]->asString();
+        if (json.length > 0 && json.length <= 16384) {
+            auto dir = config::plugins_dir() / "lol-game-assistant-visuals";
+            auto target = dir / "runtime.json";
+            auto temp = dir / "runtime.json.tmp";
+            if (!file::is_symlink(dir) && !file::is_symlink(target) && !file::is_symlink(temp)) {
+                cef_string_utf8_t utf8{};
+                cef_string_to_utf8(json.str, json.length, &utf8);
+                ok = file::write_file(temp, utf8.str, utf8.length);
+                cef_string_utf8_clear(&utf8);
+                if (ok) {
+#if OS_WIN
+                    ok = MoveFileExW(temp.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+#else
+                    std::error_code ec;
+                    std::filesystem::rename(temp, target, ec);
+                    ok = !ec;
+#endif
+                }
+            }
+        }
+    }
+    return V8Value::boolean(ok);
+}
+
 V8HandlerFunctionEntry v8_HelperEntries[]
 {
+    { "ReadAssistantVisualConfig", v8_read_assistant_config },
+    { "WriteAssistantVisualStatus", v8_write_assistant_status },
     { "OpenDevTools", v8_open_devtools },
     { "OpenPluginsFolder", v8_open_plugins_folder },
     { "ReloadClient", v8_reload_client },
