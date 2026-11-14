@@ -2,14 +2,15 @@ use tauri::{
     AppHandle, CustomMenuItem, Manager, Runtime, SystemTray, SystemTrayEvent, SystemTrayMenu,
     SystemTrayMenuItem,
 };
+use crate::config::localized;
 
 pub fn create() -> SystemTray {
     let menu = SystemTrayMenu::new()
         .add_item(CustomMenuItem::new("".to_string(), "Pengu Loader").disabled())
-        .add_item(CustomMenuItem::new("active".to_string(), "Active"))
+        .add_item(CustomMenuItem::new("active".to_string(), localized("Active", "启用")))
         .add_native_item(SystemTrayMenuItem::Separator)
-        .add_item(CustomMenuItem::new("hide".to_string(), "Show app"))
-        .add_item(CustomMenuItem::new("quit".to_string(), "Quit"));
+        .add_item(CustomMenuItem::new("hide".to_string(), localized("Show app", "显示应用")))
+        .add_item(CustomMenuItem::new("quit".to_string(), localized("Quit", "退出")));
 
     SystemTray::new().with_menu(menu)
 }

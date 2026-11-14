@@ -5,8 +5,11 @@ import { LeagueClient } from '~/lib/league-client'
 import { CheckOption, OptionSet, RadioOption } from './templates'
 import { ActivationMode, CoreModule } from '~/lib/core-module'
 import { Startup } from '~/lib/startup'
+import { ComboBox } from '../ui'
+import { useI18n } from '~/lib/i18n'
 
 const LaunchSettings: Component = () => {
+  const i18n = useI18n()
   const [startup, setSatrtup] = createSignal(false)
 
   const toggleStartup = async () => {
@@ -20,10 +23,10 @@ const LaunchSettings: Component = () => {
   })
 
   return (
-    <OptionSet name="Launch Settings">
+    <OptionSet name={i18n.t('launch_settings')}>
       <CheckOption
-        caption="Run on startup"
-        message="Automatically run Pengu when your computer starts."
+        caption={i18n.t('run_startup')}
+        message={i18n.t('run_startup_desc')}
         checked={startup()}
         onClick={toggleStartup}
       />
@@ -34,9 +37,16 @@ const LaunchSettings: Component = () => {
 export const TabPengu: Component = () => {
 
   const { app } = useConfig()
+  const i18n = useI18n()
+
+  const selectLanguage = async (id: string) => {
+    i18n.switchTo(id)
+    await app.language(id)
+  }
 
   const changePluginsDir = async () => {
     const dir = await dialog.open({
+      title: i18n.t('select_plugins_folder'),
       directory: true,
       defaultPath: Config.basePath(),
     })
@@ -48,7 +58,7 @@ export const TabPengu: Component = () => {
 
   const setActivationMode = async (mode: ActivationMode) => {
     if (await CoreModule.isActivated()) {
-      await dialog.message('Please deactivate Pengu before changing the activation mode.', { type: 'warning' })
+      await dialog.message(i18n.t('deactivate_warning'), { type: 'warning', title: i18n.t('warning'), okLabel: i18n.t('ok') })
     } else {
       await app.activation_mode(mode)
     }
@@ -63,7 +73,7 @@ export const TabPengu: Component = () => {
       if (await LeagueClient.validateDir(dir)) {
         await app.league_dir(dir)
       } else {
-        await dialog.message('Your selected path is not valid.', { type: 'warning' })
+        await dialog.message(i18n.t('invalid_path'), { type: 'warning', title: i18n.t('warning'), okLabel: i18n.t('ok') })
       }
     }
   }
@@ -71,7 +81,11 @@ export const TabPengu: Component = () => {
   return (
     <div class="space-y-4">
 
-      <OptionSet name="Plugins Folder">
+      <OptionSet name={i18n.t('choose_lang')}>
+        <ComboBox items={i18n.languages} selected={app.language()} onSelect={selectLanguage} />
+      </OptionSet>
+
+      <OptionSet name={i18n.t('plugins_folder')}>
         <span
           class="block text-base text-neutral-200 px-3 py-1 hover:bg-neutral-400/20 rounded-md"
           onClick={changePluginsDir}>
@@ -80,11 +94,11 @@ export const TabPengu: Component = () => {
       </OptionSet>
 
       <Show when={!window.isMac}>
-        <OptionSet name="LoL Client Location" disabled={app.activation_mode() === ActivationMode.Universal}>
+        <OptionSet name={i18n.t('league_location')} disabled={app.activation_mode() === ActivationMode.Universal}>
           <span
             class="block text-base text-neutral-200 px-3 py-1 hover:bg-neutral-400/20 rounded-md"
             onClick={changeLeagueDir}>
-            {app.league_dir() || '(not selected)'}
+            {app.league_dir() || i18n.t('not_selected')}
           </span>
         </OptionSet>
       </Show>
@@ -93,25 +107,25 @@ export const TabPengu: Component = () => {
         <LaunchSettings />
       </Show>
 
-      <OptionSet name="Activation Mode">
+      <OptionSet name={i18n.t('activation_mode')}>
         <Show when={!window.isMac}>
           <RadioOption
-            caption="Universal"
-            message="Apply to all League Clients, including live and PBE."
+            caption={i18n.t('universal')}
+            message={i18n.t('universal_desc')}
             checked={app.activation_mode() === ActivationMode.Universal}
             onClick={() => setActivationMode(ActivationMode.Universal)}
           />
           <RadioOption
-            caption="Targeted"
-            message="Apply to a specific League Client that you choose. Use it if you get access denied in Universal mode, except the Tencent server."
+            caption={i18n.t('targeted')}
+            message={i18n.t('targeted_desc')}
             checked={app.activation_mode() === ActivationMode.Targeted}
             onClick={() => setActivationMode(ActivationMode.Targeted)}
           />
         </Show>
         <Show when={window.isMac}>
           <RadioOption
-            caption="On-demand"
-            message="Apply to a specific League Client that you launch from the Riot Client. You have to keep Pengu running in background."
+            caption={i18n.t('on_demand')}
+            message={i18n.t('on_demand_desc')}
             disabled
             checked
           />

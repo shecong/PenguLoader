@@ -69,7 +69,7 @@ pub fn is_webview2_installed() -> bool {
     if let Ok(key) = hklm.open_subkey_with_flags(REG_KEY, KEY_READ) {
         if let Ok(location) = key.get_value("location") as Result<String, Error> {
             if let Ok(pv) = key.get_value("pv") as Result<String, Error> {
-                let exe_path = [&location, &pv, "msedge.exe"].join("\\");
+                let exe_path = [&location, &pv, "msedgewebview2.exe"].join("\\");
                 return PathBuf::from(exe_path).exists();
             }
         }

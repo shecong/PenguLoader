@@ -46,6 +46,30 @@ pub fn config_path() -> PathBuf {
     dir.join("config")
 }
 
+/// Native UI can be shown before the web frontend has loaded translations.
+pub fn localized(english: &'static str, chinese: &'static str) -> &'static str {
+    if let Ok(file) = File::open(config_path()) {
+        let mut in_app = false;
+        for line in BufReader::new(file).lines().map_while(Result::ok) {
+            let line = line.trim();
+            if line.starts_with('[') {
+                in_app = line == "[app]";
+            } else if in_app {
+                if let Some((key, value)) = line.split_once('=') {
+                    if key.trim() == "language" {
+                        return if value.trim().trim_matches('"') == "zh-CN" {
+                            chinese
+                        } else {
+                            english
+                        };
+                    }
+                }
+            }
+        }
+    }
+    english
+}
+
 /// Get League dir from the config.
 #[allow(dead_code)]
 pub fn league_dir() -> Option<PathBuf> {

@@ -6,9 +6,10 @@ import { useConfig } from './config'
 const EN = translations.languages[0]
 type TranslationKey = keyof typeof EN.translations
 type TranslationMap = Record<TranslationKey, string>
+const defaultTranslations = EN.translations as TranslationMap
 
 const _i18n = createRoot(() => {
-  const [current, set] = createStore<TranslationMap>({ ...EN.translations })
+  const [current, set] = createStore<TranslationMap>({ ...defaultTranslations })
 
   const languages = translations.languages.map((x) => ({
     id: x.id,
@@ -18,7 +19,7 @@ const _i18n = createRoot(() => {
   const switchTo = (id: string) => {
     for (const lang of translations.languages) {
       if (lang.id === id) {
-        set({ ...lang.translations })
+        set({ ...defaultTranslations, ...lang.translations })
       }
     }
   }

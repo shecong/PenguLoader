@@ -1,24 +1,27 @@
 import { Component, createMemo, createSignal, For } from 'solid-js'
 import { Dynamic } from 'solid-js/web'
+import { useI18n } from '~/lib/i18n'
 import { useRoot } from '~/lib/root'
 
 import { TabClient } from './Tab.Client'
 import { TabPengu } from './Tab.Pengu'
 import { TabAbout } from './Tab.About'
 
-const Tabs: Array<[string, any]> = [
+const Tabs = [
   ['Pengu Loader', TabPengu],
-  ['League Client', TabClient],
-  ['About', TabAbout],
-]
+  ['league_client', TabClient],
+  ['about', TabAbout],
+] as const
 
 export const Settings: Component = () => {
 
   const { settings } = useRoot()
+  const i18n = useI18n()
+  const tabName = (name: typeof Tabs[number][0]) => name === 'Pengu Loader' ? name : i18n.t(name)
   const [tabIndex, setTabIndex] = createSignal(0)
 
   const currenTab = createMemo(() => Tabs[tabIndex()][1])
-  const currenTabName = createMemo(() => Tabs[tabIndex()][0])
+  const currenTabName = createMemo(() => tabName(Tabs[tabIndex()][0]))
 
   return (
     <div
@@ -35,14 +38,14 @@ export const Settings: Component = () => {
         </span>
 
         <div class="flex flex-col bg-black/10 p-4 w-[210px] py-8">
-          <h1 class="text-neutral-400 text-lg font-bold mx-4">Settings</h1>
+          <h1 class="text-neutral-400 text-lg font-bold mx-4">{i18n.t('settings')}</h1>
           <nav class="flex flex-col mt-5 text-neutral-300 space-y-1">
             <For each={Tabs}>
               {([name], index) => (
                 <a
                   class="px-4 py-1.5 rounded-md hover:bg-neutral-500/10 data-[active=true]:text-white data-[active=true]:bg-neutral-500/20"
                   data-active={tabIndex() === index()} onClick={() => setTabIndex(index)}
-                >{name}</a>
+                >{tabName(name)}</a>
               )}
             </For>
           </nav>

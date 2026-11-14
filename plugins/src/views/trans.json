@@ -2,14 +2,18 @@
   "fallback": "en-US",
   "translations": [
     {
-      "_locales": ["en-US", "en-GB", "en-AU"],
-      "welcome_msg": "Hi Summoner, your Pengu has been successfully loaded and we hope you enjoy it! Join our community to get more 😎 awesome plugins and themes now 👇",
+      "_locales": [
+        "en-US",
+        "en-GB",
+        "en-AU"
+      ],
+      "welcome_msg": "sc助手 has loaded successfully. Client extensions are ready.",
       "dont_show_again": "Do not show again",
-      "active_status": "Pengu Loader is active!",
+      "active_status": "sc助手 is active!",
       "update_available": "New update available",
-      "update_hint": "You have to close the Client and open Pengu Loader to get it.",
+      "update_hint": "Close the Client, then get updates from the project’s GitHub releases page.",
       "cmdbar_type_hint": "Type a command or search...",
-      "act_visit_home": "Visit homepage",
+      "act_visit_home": "Visit project on GitHub",
       "act_open_devtools": "Open DevTools",
       "act_open_plugins": "Open plugins folder",
       "act_reload": "Reload Client",
@@ -17,17 +21,21 @@
       "act_create_aram": "Create ARAM lobby",
       "act_create_normal": "Create 5v5 SR lobby",
       "act_practice_tool": "Create Practice Tool",
-      "act_quit_pvp": "Quit PvP champ-select"
+      "act_quit_pvp": "Quit PvP champ-select",
+      "okay": "Okay"
     },
     {
-      "_locales": ["vi-VN", "vn-VN"],
-      "welcome_msg": "Chào bạn gì đó ơi, Pengu đã được tải thành công và hi vọng bạn sẽ thích nó. Nhập hội cùng chúng mình để tìm thêm 😎 các theme và plugin tuyệt vời khác nhé 👇",
+      "_locales": [
+        "vi-VN",
+        "vn-VN"
+      ],
+      "welcome_msg": "sc助手 đã được tải thành công. Các tiện ích mở rộng đã sẵn sàng.",
       "dont_show_again": "Không hiển thị lại",
-      "active_status": "Pengu Loader đang hoạt động!",
+      "active_status": "sc助手 đang hoạt động!",
       "update_available": "Đã có phiên bản mới",
-      "update_hint": "Bạn nên đóng Client và chạy Pengu Loader để cập nhật nó.",
+      "update_hint": "Đóng Client, sau đó tải bản cập nhật từ trang phát hành GitHub của dự án.",
       "cmdbar_type_hint": "Gõ một lệnh hoặc tìm gì đó...",
-      "act_visit_home": "Ghé thăm trang chủ",
+      "act_visit_home": "Xem dự án trên GitHub",
       "act_open_devtools": "Mở DevTools",
       "act_open_plugins": "Mở thư mục plugins",
       "act_reload": "Tải lại Client",
@@ -35,17 +43,20 @@
       "act_create_aram": "Tạo trận ARAM",
       "act_create_normal": "Tạo trận 5v5 SR",
       "act_practice_tool": "Tạo trận phòng tập",
-      "act_quit_pvp": "Thoát chọn tướng PvP"
+      "act_quit_pvp": "Thoát chọn tướng PvP",
+      "okay": "Đồng ý"
     },
     {
-      "_locales": ["zh-CN"],
-      "welcome_msg": "嗨，召唤师！你安装的插件已经成功载入！加入我们的社区😎以获得更多插件和主题 👇",
+      "_locales": [
+        "zh-CN"
+      ],
+      "welcome_msg": "sc助手已成功加载，客户端扩展已就绪。",
       "dont_show_again": "不再显示",
-      "active_status": "Pengu Loader已激活！",
+      "active_status": "sc助手已激活！",
       "update_available": "有新版本可用",
-      "update_hint": "您必须关闭客户端然后打开 Pengu Loader 才能获取更新。",
+      "update_hint": "请关闭客户端后，前往项目的 GitHub 发布页获取更新。",
       "cmdbar_type_hint": "输入以搜索命令...",
-      "act_visit_home": "访问 Pengu Loader 主页",
+      "act_visit_home": "访问 GitHub 项目",
       "act_open_devtools": "打开开发者工具",
       "act_open_plugins": "打开插件文件夹",
       "act_reload": "软重启客户端",
@@ -53,17 +64,20 @@
       "act_create_aram": "创建大乱斗房间",
       "act_create_normal": "创建单双排房间",
       "act_practice_tool": "创建训练模式房间",
-      "act_quit_pvp": "秒退（仅限PVP模式）"
+      "act_quit_pvp": "秒退（仅限PVP模式）",
+      "okay": "确定"
     },
     {
-      "_locales": ["zh-TW"],
-      "welcome_msg": "嗨，召喚師！您的插件已經成功載入！加入我們的社群😎以獲得更多插件和主題👇",
+      "_locales": [
+        "zh-TW"
+      ],
+      "welcome_msg": "sc助手已成功載入，用戶端擴充功能已就緒。",
       "dont_show_again": "不再顯示",
-      "active_status": "Pengu Loader已啟用！",
+      "active_status": "sc助手已啟用！",
       "update_available": "有新版本可用",
-      "update_hint": "您必须关闭客户端然后打开 Pengu Loader 才能获取更新。",
+      "update_hint": "請關閉用戶端後，前往專案的 GitHub 發佈頁取得更新。",
       "cmdbar_type_hint": "輸入以搜尋命令...",
-      "act_visit_home": "訪問 Pengu Loader 主頁",
+      "act_visit_home": "造訪 GitHub 專案",
       "act_open_devtools": "打開開發者工具",
       "act_open_plugins": "打開插件資料夾",
       "act_reload": "重載客戶端",
@@ -71,17 +85,24 @@
       "act_create_aram": "創建隨機單中房間",
       "act_create_normal": "創建5V5單排房間",
       "act_practice_tool": "創建練習模式",
-      "act_quit_pvp": "跳GAME(僅限PVP模式)"
+      "act_quit_pvp": "跳GAME(僅限PVP模式)",
+      "okay": "確定"
     },
     {
-      "_locales": ["fr-FR", "fr-CA", "fr-BE", "fr-CH", "fr-LU"],
-      "welcome_msg": "Salut Invocateur, ton Pengu a été chargé avec succès et nous espérons que tu l'apprécieras ! Rejoins notre communauté pour obtenir plus de 😎 plugins et thèmes géniaux maintenant 👇",
+      "_locales": [
+        "fr-FR",
+        "fr-CA",
+        "fr-BE",
+        "fr-CH",
+        "fr-LU"
+      ],
+      "welcome_msg": "sc助手 a été chargé. Les extensions du client sont prêtes.",
       "dont_show_again": "Ne plus afficher",
-      "active_status": "Pengu Loader est actif !",
+      "active_status": "sc助手 est actif !",
       "update_available": "Nouvelle mise à jour disponible",
-      "update_hint": "Vous devez fermer le Client et ouvrir Pengu Loader pour l'obtenir.",
+      "update_hint": "Fermez le client, puis téléchargez les mises à jour sur la page des versions GitHub du projet.",
       "cmdbar_type_hint": "Tapez une commande ou recherchez...",
-      "act_visit_home": "Visiter la page d'accueil",
+      "act_visit_home": "Voir le projet sur GitHub",
       "act_open_devtools": "Ouvrir les DevTools",
       "act_open_plugins": "Ouvrir le dossier des plugins",
       "act_reload": "Recharger le Client",
@@ -89,17 +110,21 @@
       "act_create_aram": "Créer un lobby ARAM",
       "act_create_normal": "Créer un lobby SR 5v5",
       "act_practice_tool": "Créer un lobby Entraînement",
-      "act_quit_pvp": "Quitter la sélection de champion PvP"
+      "act_quit_pvp": "Quitter la sélection de champion PvP",
+      "okay": "OK"
     },
     {
-      "_locales": ["pt-BR", "pt-PT"],
-      "welcome_msg": "Olá Invocador, o Pengu foi carregado com sucesso, esperamos que você aproveite! Junte-se à nossa comunidade para obter mais 😎 plugins e temas incríveis agora 👇",
+      "_locales": [
+        "pt-BR",
+        "pt-PT"
+      ],
+      "welcome_msg": "sc助手 foi carregado. As extensões do cliente estão prontas.",
       "dont_show_again": "Não mostrar novamente",
-      "active_status": "Pengu Loader está ativo!",
+      "active_status": "sc助手 está ativo!",
       "update_available": "Nova atualização disponível",
-      "update_hint": "Você precisa fechar o Cliente e abrir o Pengu Loader para obtê-la.",
+      "update_hint": "Feche o cliente e obtenha as atualizações na página de versões do projeto no GitHub.",
       "cmdbar_type_hint": "Digite um comando ou pesquise...",
-      "act_visit_home": "Visitar página inicial",
+      "act_visit_home": "Ver projeto no GitHub",
       "act_open_devtools": "Abrir Ferramentas de Desenvolvedor",
       "act_open_plugins": "Abrir pasta de plugins",
       "act_reload": "Recarregar Cliente",
@@ -107,17 +132,20 @@
       "act_create_aram": "Criar sala ARAM",
       "act_create_normal": "Criar sala 5v5 SR",
       "act_practice_tool": "Criar sala de Treino",
-      "act_quit_pvp": "Sair da seleção de campeões PvP"
+      "act_quit_pvp": "Sair da seleção de campeões PvP",
+      "okay": "OK"
     },
     {
-      "_locales": ["ru-RU"],
-      "welcome_msg": "Привет Призыватель, ваш Pengu был успешно загружен и мы надеемся вы насладитесь им! Присоединитесь к нашему сообществу сейчас, чтобы найти больше 😎 классных плагинов и тем 👇",
+      "_locales": [
+        "ru-RU"
+      ],
+      "welcome_msg": "sc助手 загружен. Расширения клиента готовы.",
       "dont_show_again": "Не показывать снова",
-      "active_status": "Pengu Loader работает!",
+      "active_status": "sc助手 работает!",
       "update_available": "Доступно новое обновление",
-      "update_hint": "Чтобы обновление применилось, вы должны закрыть клиент и открыть Pengu Loader.",
+      "update_hint": "Закройте клиент и загрузите обновление со страницы релизов проекта на GitHub.",
       "cmdbar_type_hint": "Введите команду или запрос...",
-      "act_visit_home": "Вернуться на главную страницу",
+      "act_visit_home": "Открыть проект на GitHub",
       "act_open_devtools": "Открыть инструменты для разработчиков",
       "act_open_plugins": "Открыть папку плагинов",
       "act_reload": "Перезагрузить клиент",
@@ -125,7 +153,8 @@
       "act_create_aram": "Создать лобби ARAM",
       "act_create_normal": "Создать лобби 5x5 УП",
       "act_practice_tool": "Создать лобби с инструментом для тренировки",
-      "act_quit_pvp": "Выйти из выбора чемпионов (PvP)" 
+      "act_quit_pvp": "Выйти из выбора чемпионов (PvP)",
+      "okay": "ОК"
     }
   ]
 }

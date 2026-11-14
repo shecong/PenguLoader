@@ -1,3 +1,4 @@
+import { useI18n } from '~/lib/i18n'
 import { Component, createSignal, onMount } from 'solid-js'
 import { Dynamic } from 'solid-js/web'
 import { CoreModule } from '../lib/core-module'
@@ -5,6 +6,7 @@ import { dialog, event } from '@tauri-apps/api'
 import { BoltIcon, PowerIcon } from './Icons'
 
 export const Activator: Component = () => {
+  const i18n = useI18n()
 
   const [loading, setLoading] = createSignal(true)
   const [active, setActive] = createSignal(false)
@@ -15,12 +17,12 @@ export const Activator: Component = () => {
 
       try {
         if (!await CoreModule.checkLeagueDir()) {
-          await dialog.message('Please select a valid LoL Client folder in Settings.', { type: 'warning' })
+          await dialog.message(i18n.t('select_league_warning'), { type: 'warning', title: i18n.t('warning'), okLabel: i18n.t('ok') })
           return
         }
 
         if (!await CoreModule.exists()) {
-          await dialog.message('Failed to perform activation, the core module is not found.', { type: 'warning' })
+          await dialog.message(i18n.t('core_missing'), { type: 'warning', title: i18n.t('warning'), okLabel: i18n.t('ok') })
           return
         }
 
@@ -28,7 +30,7 @@ export const Activator: Component = () => {
         const { activated, error } = await CoreModule.doActivate(nextActive)
 
         if (error) {
-          await dialog.message(`Failed to perform activation, got error:\n${error}`, { type: 'warning' })
+          await dialog.message(`${i18n.t('activation_failed')}\n${error}`, { type: 'warning', title: i18n.t('warning'), okLabel: i18n.t('ok') })
         } else if (activated === nextActive) {
           setActive(activated)
         }
@@ -73,7 +75,7 @@ export const Activator: Component = () => {
         <div
           class="flex-1 px-6 text-lg text-center font-semibold text-primary aria-checked:text-muted"
           aria-checked={active()}
-        >{active() ? 'READY' : 'Activate'}</div>
+        >{active() ? i18n.t('ready') : i18n.t('activate')}</div>
       </div>
     </div>
   )

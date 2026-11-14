@@ -10,6 +10,7 @@ interface Native {
   OpenDevTools: () => void;
   OpenPluginsFolder: (path?: string) => boolean;
   ReloadClient: () => void;
+  OpenQQGroup: () => void;
 
   SetWindowTheme: (dark: boolean) => void;
   SetWindowVibrancy: (kind: number | null, state?: number) => void;

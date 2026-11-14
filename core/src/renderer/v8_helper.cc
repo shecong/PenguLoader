@@ -43,6 +43,12 @@ static V8Value *v8_reload_client(V8Value *const *args, int argc)
     return nullptr;
 }
 
+static V8Value *v8_open_qq_group(V8Value *const *args, int argc)
+{
+    shell::open_url("https://qm.qq.com/q/aEqu25dAJ4");
+    return nullptr;
+}
+
 static V8Value* v8_set_window_vibrancy(V8Value *const *args, int argc)
 {
     auto context = cef_v8context_get_current_context();
@@ -139,6 +145,7 @@ V8HandlerFunctionEntry v8_HelperEntries[]
     { "OpenDevTools", v8_open_devtools },
     { "OpenPluginsFolder", v8_open_plugins_folder },
     { "ReloadClient", v8_reload_client },
+    { "OpenQQGroup", v8_open_qq_group },
     { "SetWindowVibrancy", v8_set_window_vibrancy },
     { "SetWindowTheme", v8_set_window_theme },
     { nullptr },

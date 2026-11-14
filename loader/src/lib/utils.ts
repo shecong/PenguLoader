@@ -1,4 +1,4 @@
-import { createSignal, onCleanup, onMount } from 'solid-js'
+import { Accessor, createEffect, createSignal, onCleanup, onMount } from 'solid-js'
 import tippy, { type Instance as TippyInstance } from 'tippy.js'
 
 export function isMac() {
@@ -18,15 +18,20 @@ export function getHash(str: string) {
   return hash >>> 0
 }
 
-export function useTippy(tooltip: string) {
+export function useTippy(tooltip: string | Accessor<string>) {
   let instance: TippyInstance
   const [ref, setRef] = createSignal<HTMLElement>(null!)
 
   onMount(() => {
     instance = tippy(ref(), {
-      content: tooltip,
+      content: typeof tooltip === 'function' ? tooltip() : tooltip,
       arrow: false,
     })
+  })
+
+  createEffect(() => {
+    const content = typeof tooltip === 'function' ? tooltip() : tooltip
+    instance?.setContent(content)
   })
 
   onCleanup(() => {

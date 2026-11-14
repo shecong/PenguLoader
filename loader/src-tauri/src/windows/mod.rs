@@ -157,15 +157,21 @@ pub fn do_entry() {
     if !utils::is_webview2_installed() {
         #[link(name = "user32")]
         extern "system" {
-            fn MessageBoxA(_: isize, message: *const u8, caption: *const u8, flags: u32) -> i32;
+            fn MessageBoxW(_: isize, message: *const u16, caption: *const u16, flags: u32) -> i32;
         }
+        let message: Vec<u16> = crate::config::localized(
+            "WebView2 is not installed on your system.\nPlease install WebView2 to run the app.",
+            "系统中未安装 WebView2。\n请先安装 WebView2，再运行此应用。",
+        )
+        .encode_utf16()
+        .chain(Some(0))
+        .collect();
+        let caption: Vec<u16> = "Pengu Loader\0".encode_utf16().collect();
         unsafe {
-            MessageBoxA(
+            MessageBoxW(
                 0,
-                "WebView2 is not installed on your system.\n\
-                Please install WebView2 to run the app.\0"
-                    .as_ptr(),
-                "Pengu Loader\0".as_ptr(),
+                message.as_ptr(),
+                caption.as_ptr(),
                 0x30,
             );
         }

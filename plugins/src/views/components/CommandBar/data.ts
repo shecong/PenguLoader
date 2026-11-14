@@ -1,4 +1,5 @@
 import { _t } from '../../lib/i18n';
+import { GITHUB_REPO, PROJECT_URL } from '../../lib/branding';
 
 enum QueueId {
   DraftPick = 400,
@@ -68,8 +69,8 @@ const ACTIONS: Record<string, Action[]> = {
   pengu: [
     {
       name: _t.bind(null, 'act_visit_home'),
-      legend: 'pengu.lol',
-      perform: () => window.open('https://pengu.lol', '_blank')
+      legend: GITHUB_REPO,
+      perform: () => window.open(PROJECT_URL, '_blank', 'noopener,noreferrer')
     },
     {
       name: _t.bind(null, 'act_open_devtools'),
