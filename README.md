@@ -12,7 +12,7 @@
     <a href="https://chat.pengu.lol">
       <img src ="https://img.shields.io/discord/1069483280438673418?style=for-the-badge&logo=discord&logoColor=white&color=5c5fff"/>
     </a>
-    <a href="https://github.com/PenguLoader/PenguLoader/releases/latest">
+    <a href="https://gitee.com/sc_c/PenguLoader/releases">
       <img src="https://img.shields.io/github/downloads/PenguLoader/PenguLoader/total?style=for-the-badge" />
     </a>
     <a href="https://github.com/PenguLoader/PenguLoader">
@@ -37,6 +37,12 @@ With Pengu Loader, you can seamlessly load JavaScript plugins directly into the 
 - **Simplified API** access and hooks
 
 ## Getting Started
+
+### sc助手视觉组件（国内下载）
+
+安装包：[Gitee 发行版](https://gitee.com/sc_c/PenguLoader/releases/tag/visuals-v0.4.0)。sc助手用户推荐 `PenguLoader-sc-assistant-headless-v0.4.0-win-x64.zip`；需要中文管理界面时选择 `full` 包；已有 Loader 时可使用纯插件 ZIP。
+
+更新后的 sc助手可在视觉插件设置中直接从 Gitee 安装精简包并校验 SHA-256。手动安装时解压并选择 `PenguLoader` 根目录，激活后完整重启 LOL 客户端。
 
 Please visit the homepage to begin:
 
