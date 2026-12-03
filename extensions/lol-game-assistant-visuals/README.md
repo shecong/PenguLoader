@@ -1,4 +1,4 @@
-# 客户端视觉插件 v0.4.5
+# 客户端视觉插件 v0.6.4
 
 由 sc助手直接控制英雄评级、选人开黑 / KDA / 胜率、英雄克制悬停卡片、隐藏导航和壁纸。日常运行不需要 Pengu 管理窗口、Vite 服务或 WebView 前端。视觉内核可从 [Gitee 发行版](https://gitee.com/sc_c/PenguLoader/releases/tag/visuals-v0.4.0) 安装，也支持用户本地构建的 core.dll。
 

@@ -13,11 +13,727 @@ const STORAGE_KEY = 'lol-game-assistant.visuals.v1';
 const LOCAL_WALLPAPER_KEY = 'lol-game-assistant.wallpaper.local.v1';
 const BADGE_ATTR = 'data-lol-game-assistant-tier-badge';
 const POSITION_ATTR = 'data-lol-game-assistant-original-position';
-const VERSION = '0.4.5';
+const NOTICE_ID = 'lol-game-assistant-loaded-notice';
+const NOTICE_SEEN_KEY = 'lol-game-assistant.notice.shown.v1';
+const VERSION = '0.6.4';
+const SKIN_INTENT_FILE = 'skin-intent.json';
 let managedConfig = null;
 let managedText = '';
 let configTimer = 0;
 let configError = '';
+let visualFrame = null;
+let intentInstalled = false;
+let intentRestore = null;
+let lastIntentSkinId = '';
+let lastIntentAt = 0;
+let skinIntent = null;
+let hookState = { phase: 'idle' };
+
+/**
+ * Champion-select skin clicks end up as a PATCH on my-selection with selectedSkinId.
+ * The client may use fetch or XHR, from the top window or a nested same-origin frame,
+ * and the client bundle can replace either wrapper after bootstrap. Every scan
+ * re-verifies the installed functions instead of trusting a one-time WeakSet entry.
+ */
+const intentWindows = new WeakMap(); // window -> { fetch, open, send }
+const intentTimers = [];
+const INTENT_REPEAT_MS = 800;
+let intentMatches = 0;
+let intentRejected = 0;
+let intentLastMatch = 0;
+
+function captureIntentBody(body) {
+  if (!body) return;
+  let payload = body;
+  try {
+    if (typeof body === 'string') payload = JSON.parse(body);
+  } catch { return; }
+  if (!payload || typeof payload !== 'object') return;
+  const skinId = Number(payload.selectedSkinId || 0);
+  const chromaId = Number(payload.selectedChromaId || 0);
+  if (skinId > 0) {
+    intentMatches++;
+    intentLastMatch = Date.now();
+    writeSkinIntent(skinId, chromaId);
+  } else {
+    intentRejected++;
+  }
+}
+
+function writeHookState(extra) {
+  hookState = Object.assign({ at: Date.now(), version: VERSION }, extra);
+  try { void reportRuntime(); } catch { /* ignore */ }
+}
+
+function tryDefine(target, name, value) {
+  try {
+    Object.defineProperty(target, name, { value, configurable: true, writable: true });
+    return true;
+  } catch {
+    try { target[name] = value; return true; } catch { return false; }
+  }
+}
+
+function isSkinSelectionRequest(method, url) {
+  return method === 'PATCH' && String(url || '').includes('/lol-champ-select/v1/session/my-selection');
+}
+
+function installIntoWindow(win) {
+  if (!win) return 'missing';
+  let xhr = null;
+  let currentFetch = null;
+  try {
+    xhr = win.XMLHttpRequest && win.XMLHttpRequest.prototype;
+    currentFetch = typeof win.fetch === 'function' ? win.fetch : null;
+  } catch { return 'blocked'; }
+  const previous = intentWindows.get(win) || null;
+  const installed = Boolean(previous)
+    && (!currentFetch || previous.fetch === currentFetch)
+    && (!xhr || (previous.open === xhr.open && previous.send === xhr.send));
+  if (installed) return 'ok';
+
+  const next = { fetch: previous?.fetch ?? null, open: previous?.open ?? null, send: previous?.send ?? null };
+  const errors = [];
+  if (xhr && typeof xhr.send === 'function' && typeof xhr.open === 'function') {
+    const originalOpen = xhr.open;
+    const originalSend = xhr.send;
+    const patchedOpen = function (method, url, ...rest) {
+      try {
+        this.__lgaIntentMethod = String(method || '').toUpperCase();
+        this.__lgaIntentUrl = String(url || '');
+      } catch { /* ignore */ }
+      return originalOpen.call(this, method, url, ...rest);
+    };
+    const patchedSend = function (body) {
+      try {
+        if (isSkinSelectionRequest(this.__lgaIntentMethod, this.__lgaIntentUrl)) captureIntentBody(body);
+      } catch { /* ignore */ }
+      return originalSend.call(this, body);
+    };
+    if (tryDefine(xhr, 'open', patchedOpen)) next.open = patchedOpen; else errors.push('xhr.open');
+    if (tryDefine(xhr, 'send', patchedSend)) next.send = patchedSend; else errors.push('xhr.send');
+  } else {
+    errors.push('xhr.missing');
+  }
+  if (currentFetch) {
+    const originalFetch = currentFetch;
+    const patchedFetch = function (input, init) {
+      try {
+        const url = typeof input === 'string' ? input : (input && input.url) || '';
+        const method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+        // Request 对象的 body 只能异步读取；客户端当前始终把 JSON 放在 init.body。
+        if (isSkinSelectionRequest(method, url)) captureIntentBody(init && init.body);
+      } catch { /* ignore */ }
+      return originalFetch.apply(win, arguments);
+    };
+    if (tryDefine(win, 'fetch', patchedFetch)) next.fetch = patchedFetch; else errors.push('fetch');
+  } else {
+    errors.push('fetch.missing');
+  }
+  intentWindows.set(win, next);
+  return errors.length ? 'partial:' + errors.join(',') : 'ok';
+}
+
+function scanIntentWindows(win, depth, prefix, results) {
+  if (!active) return;
+  results.push(prefix + '=' + installIntoWindow(win));
+  if (depth >= 2) return;
+  let count = 0;
+  try { count = win.frames.length; } catch { return; }
+  for (let index = 0; index < count; index++) {
+    let child = null;
+    try { child = win.frames[index]; } catch { results.push(prefix + '/' + index + '=blocked'); continue; }
+    scanIntentWindows(child, depth + 1, prefix + '/' + index, results);
+  }
+}
+
+function installSkinIntentHook() {
+  writeHookState({ phase: 'enter' });
+  const scan = () => {
+    if (!active) return;
+    const results = [];
+    try { scanIntentWindows(window, 0, 'top', results); }
+    catch (error) { results.push('error:' + String((error && error.message) || error)); }
+    const unlockFrames = [];
+    try { scanUnlockWindows(window, 0, 'top', unlockFrames); }
+    catch (error) { unlockFrames.push('error:' + String((error && error.message) || error)); }
+    void prefetchCarousel(window);
+    writeHookState({
+      phase: 'scan', windows: results, unlockFrames,
+      unlock: unlockLastResult || null, unlockProbe, unlockClicks,
+      carouselKeys: carouselSample,
+      matched: intentMatches, rejected: intentRejected, lastMatch: intentLastMatch || null,
+    });
+  };
+  scan();
+  intentTimers.push(window.setInterval(scan, 2000));
+  intentRestore = () => { for (const timer of intentTimers) window.clearInterval(timer); intentTimers.length = 0; };
+  intentInstalled = true;
+}
+
+function writeSkinIntent(skinId, chromaId) {
+  const intentAt = Date.now();
+  const intentKey = skinId + ':' + (chromaId || 0);
+  // 同一个皮肤允许在冷却后重新点击：预挂载失败时用户再点一次必须产生新意图。
+  if (intentKey === lastIntentSkinId && intentAt - lastIntentAt < INTENT_REPEAT_MS) return;
+  lastIntentSkinId = intentKey;
+  lastIntentAt = intentAt;
+  skinIntent = { skinId, chromaId: chromaId || 0, championId: Math.floor(skinId / 1000), at: intentAt };
+  try { localStorage.setItem('lol-game-assistant.skin-intent.v1', JSON.stringify(skinIntent)); } catch { /* ignore */ }
+  writeHookState({
+    phase: 'intent', skinId, chromaId: chromaId || 0,
+    matched: intentMatches, rejected: intentRejected, lastMatch: intentLastMatch,
+  });
+}
+
+/**
+ * 选人页解锁：16.23 的皮肤按钮只认 skin.unlocked，未购买皮肤点下去是购买窗。
+ * 这里拦截锁按钮的点击，直接向 LCU 写入 selectedSkinId（客户端会立刻把它显示为已选中），
+ * 再由助手的游戏外换肤在游戏内渲染。
+ */
+const UNLOCK_TOAST_ID = 'lga-skin-unlock-toast';let unlockCache = { at: 0, list: null };
+let unlockPending = false;
+let unlockLastResult = null;
+let unlockToastTimer = 0;
+
+function normalizeSkinName(value) {
+  return String(value || '').replace(/[\s·・]/g, '').toLowerCase();
+}
+
+/** 预览海报 URL 里的 5–6 位数字就是皮肤 ID（如 .../80/80012.jpg）。 */
+function skinIdFromSplash(doc = document) {
+  const values = [];
+  deepQueryAll(doc, '.champion-preview video, .champion-preview img, [class*="champion-splash"] video, [class*="champion-splash"] img')
+    .forEach((node) => values.push(node.currentSrc || node.src || ''));
+  deepQueryAll(doc, '[class*="champion-splash"]').forEach((node) => {
+    try { values.push(doc.defaultView.getComputedStyle(node).backgroundImage || ''); } catch { /* ignore */ }
+  });
+  for (const value of values) {
+    const match = String(value).match(/(\d{5,6})/);
+    if (match) return Number(match[1]);
+  }
+  return 0;
+}
+
+async function loadSkinCarousel(win = window) {
+  const now = Date.now();
+  if (unlockCache.list && now - unlockCache.at < 4000) return unlockCache.list;
+  const list = await fetchJsonFrom(win, '/lol-champ-select/v1/skin-carousel-skins');
+  unlockCache = { at: now, list: Array.isArray(list) ? list : null };
+  return unlockCache.list;
+}
+
+async function resolveViewedSkin(doc = document, win = window) {
+  const nameNode = deepQueryAll(doc, '.champion-skin-name')[0]
+    || deepQueryAll(doc, '[class*="skin-name"]')[0] || null;
+  const shown = normalizeSkinName(nameNode?.textContent);
+  let list = null;
+  try { list = await loadSkinCarousel(win); } catch { /* 列表不可用时退回海报 URL */ }
+  if (list && shown) {
+    const hit = list.find((item) => normalizeSkinName(item?.name) === shown)
+      || list.find((item) => normalizeSkinName(item?.name).endsWith(shown))
+      || list.find((item) => normalizeSkinName(item?.name).startsWith(shown));
+    if (hit?.id > 0) return hit;
+  }
+  const fromSplash = skinIdFromSplash(doc);
+  if (fromSplash > 0) return list?.find((item) => item?.id === fromSplash) || { id: fromSplash, name: '' };
+  return null;
+}
+
+async function selectChampionSkin(win, skinId) {
+  const sender = win && typeof win.fetch === 'function' ? win.fetch : fetch;
+  const response = await sender.call(win || undefined, '/lol-champ-select/v1/session/my-selection', {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ selectedSkinId: skinId }),
+  });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+}
+
+async function fetchJsonFrom(win, url, options = {}) {
+  if (!win || typeof win.fetch !== 'function') return fetchJson(url, options);
+  const response = await win.fetch.call(win, url, options);
+  if (!response.ok) throw new Error(`请求失败：HTTP ${response.status}`);
+  return response.status === 204 ? null : await response.json();
+}
+
+function showUnlockToast(text, error = false) {
+  if (!active || !document.body) return;
+  let node = document.getElementById(UNLOCK_TOAST_ID);
+  if (!node) {
+    node = document.createElement('div');
+    node.id = UNLOCK_TOAST_ID;
+    document.body.appendChild(node);
+  }
+  node.textContent = text;
+  node.dataset.error = error ? '1' : '0';
+  window.clearTimeout(unlockToastTimer);
+  unlockToastTimer = window.setTimeout(() => { document.getElementById(UNLOCK_TOAST_ID)?.remove(); }, 2600);
+}
+
+async function unlockViewedSkin(doc = document, win = window) {
+  if (unlockPending) return;
+  unlockPending = true;
+  try {
+    const skin = await resolveViewedSkin(doc, win);
+    if (!skin?.id) throw new Error('未识别当前预览的皮肤');
+    await selectChampionSkin(win, skin.id);
+    unlockLastResult = { at: Date.now(), id: skin.id, name: skin.name || '', ok: true };
+    writeHookState({ phase: hookState.phase, unlock: unlockLastResult });
+  } catch (error) {
+    unlockLastResult = { at: Date.now(), ok: false, error: String((error && error.message) || error) };
+    writeHookState({ phase: hookState.phase, unlock: unlockLastResult });
+  } finally {
+    unlockPending = false;
+  }
+}
+
+function itemFingerprint(item) {
+  if (!item) return null;
+  const attrs = {};
+  try {
+    for (const name of item.getAttributeNames()) {
+      const value = String(item.getAttribute(name) || '');
+      if (value.length <= 120) attrs[name] = value;
+    }
+  } catch { /* ignore */ }
+  const imgs = [];
+  try {
+    for (const node of item.querySelectorAll('img')) {
+      const src = node.currentSrc || node.src || '';
+      if (src) imgs.push(src.slice(-60));
+    }
+    for (const node of item.querySelectorAll('[style*="background"]')) {
+      const style = node.getAttribute('style') || '';
+      if (style.length <= 160) imgs.push(style);
+    }
+  } catch { /* ignore */ }
+  let text = '';
+  try { text = String(item.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 60); } catch { /* ignore */ }
+  return { attrs, imgs: imgs.slice(0, 4), text };
+}
+
+function recordUnlockClick(event, handled, item = null) {
+  try {
+    const path = (typeof event.composedPath === 'function' ? event.composedPath() : [])
+      .filter((node) => node && node.nodeType === 1)
+      .slice(0, 8)
+      .map((node) => String(node.tagName || '') + '.' + String(node.className || '').slice(0, 70));
+    const interesting = handled || Boolean(item) || path.some((entry) => /skin|unlock|carousel/i.test(entry));
+    if (!interesting) return;
+    unlockClicks.push({ at: Date.now(), handled, path, item: itemFingerprint(item) });
+    if (unlockClicks.length > 5) unlockClicks.shift();
+    writeHookState({ phase: hookState.phase, unlock: unlockLastResult || null, unlockClicks });
+  } catch { /* ignore */ }
+}
+
+function findSkinItem(event) {
+  try {
+    const path = typeof event.composedPath === 'function' ? event.composedPath() : [];
+    for (const node of path) {
+      if (node && node.nodeType === 1 && node.classList && node.classList.contains('skin-selection-item')) return node;
+    }
+  } catch { /* ignore */ }
+  return null;
+}
+
+/** 从缩略图元素本身解析皮肤 ID：属性、图片 URL、背景图都试一遍。 */
+function skinIdFromItem(item) {
+  if (!item) return 0;
+  const values = [];
+  try {
+    for (const name of item.getAttributeNames()) values.push(String(item.getAttribute(name) || ''));
+  } catch { /* ignore */ }
+  try {
+    for (const node of item.querySelectorAll('img')) values.push(node.currentSrc || node.src || '');
+    for (const node of item.querySelectorAll('[style]')) values.push(node.getAttribute('style') || '');
+  } catch { /* ignore */ }
+  for (const value of values) {
+    const match = String(value).match(/(\d{5,6})/);
+    if (match) return Number(match[1]);
+  }
+  return 0;
+}
+
+function onUnlockSkinClick(event) {
+  if (!active || !readConfig().unlockLockedSkins) return;
+  let onArrow = false;
+  try {
+    const path = typeof event.composedPath === 'function' ? event.composedPath() : [];
+    onArrow = path.some((node) => node && node.nodeType === 1 && node.classList
+      && (node.classList.contains('skin-selection-button') || node.classList.contains('lol-uikit-arrow-button')));
+  } catch { /* ignore */ }
+  if (onArrow) clearPreviewOverride();
+  const item = findSkinItem(event);
+  if (item) {
+    const skinNum = skinNumFromItem(item);
+    const entry = findCarouselSkin(skinNum);
+    // 完全不拦事件：点击交给客户端自己处理（预览/切换），这里只负责把点击报给助手。
+    recordUnlockClick(event, Boolean(entry), item);
+    const doc = item.ownerDocument || document;
+    const win = doc.defaultView || window;
+    void unlockItemSkin(item, doc, win, entry);
+    return;
+  }
+  const area = findUnlockArea(event);
+  if (!area) {
+    recordUnlockClick(event, false);
+    return;
+  }
+  // 锁层已设为 pointer-events:none，正常不会走到这里；万一命中也不拦，保持原生行为。
+  recordUnlockClick(event, false);
+  const doc = area.ownerDocument || document;
+  const win = doc.defaultView || window;
+  void unlockViewedSkin(doc, win);
+}
+
+/** 从缩略图解析皮肤号：优先 URL 里的 /Skin<NN>/，再退回任意 5–6 位数字。 */
+function skinNumFromItem(item) {
+  if (!item) return 0;
+  const values = [];
+  try {
+    for (const node of item.querySelectorAll('img')) values.push(node.currentSrc || node.src || '');
+    for (const node of item.querySelectorAll('[style]')) values.push(node.getAttribute('style') || '');
+    for (const name of item.getAttributeNames()) values.push(String(item.getAttribute(name) || ''));
+  } catch { /* ignore */ }
+  for (const value of values) {
+    const named = String(value).match(/\/Skin(\d+)\//i);
+    if (named) return Number(named[1]);
+  }
+  for (const value of values) {
+    const digits = String(value).match(/(\d{5,6})/);
+    if (digits) {
+      const number = Number(digits[1]);
+      return number >= 1000 ? number % 1000 : number;
+    }
+  }
+  return 0;
+}
+
+async function currentChampionId(win) {
+  try {
+    const session = await fetchJsonFrom(win, '/lol-champ-select/v1/session');
+    const cell = session?.localPlayerCellId;
+    const me = (session?.myTeam || []).find((member) => member.cellId === cell);
+    return me?.championId || 0;
+  } catch { return 0; }
+}
+
+/** 当前预览的皮肤名（客户端不写内联背景，只能靠名字文本判断）。 */
+function currentPreviewName(doc) {
+  let best = '';
+  for (const node of deepQueryAll(doc, '.champion-skin-name')) {
+    const text = normalizeSkinName(node.textContent);
+    if (text.length > best.length) best = text;
+  }
+  return best;
+}
+
+function previewIndex(list, doc) {
+  const name = currentPreviewName(doc);
+  if (!name) return -1;
+  return list.findIndex((entry) => normalizeSkinName(entry?.name) === name);
+}
+
+/** 合成完整鼠标事件：客户端的箭头组件只认这套（含坐标与 pointer 序列）。 */
+function synthesizeClick(win, element) {
+  let rect = { left: 0, top: 0, width: 0, height: 0 };
+  try { rect = element.getBoundingClientRect(); } catch { /* ignore */ }
+  const base = {
+    bubbles: true, cancelable: true, composed: true, view: win,
+    clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2,
+    button: 0,
+  };
+  const pointer = { ...base, pointerId: 1, pointerType: 'mouse', isPrimary: true, width: 1, height: 1 };
+  try { element.dispatchEvent(new win.PointerEvent('pointerdown', { ...pointer, buttons: 1 })); } catch { /* ignore */ }
+  try { element.dispatchEvent(new win.MouseEvent('mousedown', { ...base, buttons: 1 })); } catch { /* ignore */ }
+  try { element.dispatchEvent(new win.PointerEvent('pointerup', { ...pointer, buttons: 0 })); } catch { /* ignore */ }
+  try { element.dispatchEvent(new win.MouseEvent('mouseup', { ...base, buttons: 0 })); } catch { /* ignore */ }
+  try { element.dispatchEvent(new win.MouseEvent('click', base)); } catch { /* ignore */ }
+}
+
+/** 用左右箭头把中间预览走到目标皮肤；每一步都校验是否真的移动。 */
+/** 三种手段依次尝试，返回 { moved, method }。 */
+/** 三种输入手段，按模式触发一次。 */
+function firePreviewInput(mode, win, button, forward, doc) {
+  if (mode === 'click') { try { button.click(); } catch { /* ignore */ } return; }
+  if (mode === 'synthetic') { synthesizeClick(win, button); return; }
+  const code = forward ? 'ArrowRight' : 'ArrowLeft';
+  const node = doc.activeElement || doc.body || doc;
+  for (const type of ['keydown', 'keyup']) {
+    try {
+      node.dispatchEvent(new win.KeyboardEvent(type, {
+        key: code, code, keyCode: forward ? 39 : 37, which: forward ? 39 : 37,
+        bubbles: true, cancelable: true, composed: true,
+      }));
+    } catch { /* ignore */ }
+  }
+}
+
+/** 轮询等待预览名变化，返回是否真的变了。 */
+async function waitPreviewChange(win, doc, before, timeout) {
+  const wait = (ms) => new Promise((resolve) => win.setTimeout(resolve, ms));
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    await wait(60);
+    if (currentPreviewName(doc) !== before) return true;
+  }
+  return false;
+}
+
+/** 一次只走一格：点一下 → 等名字变化 → 再算剩余距离。 */
+async function stepPreviewTo(doc, win, targetId, list) {
+  const result = { moved: 0, method: 'none' };
+  if (!Array.isArray(list) || list.length === 0) return result;
+  const target = list.findIndex((entry) => entry.id === targetId);
+  if (target < 0) return result;
+  const wait = (ms) => new Promise((resolve) => win.setTimeout(resolve, ms));
+  const buttonOf = (forward) => deepQueryAll(doc,
+    forward ? '.skin-selection-button.right' : '.skin-selection-button.left')[0] || null;
+
+  let method = 'none';
+  for (const mode of ['click', 'synthetic', 'keyboard']) {
+    const index = previewIndex(list, doc);
+    if (index < 0 || index === target) return result;
+    const forward = target > index;
+    const button = buttonOf(forward);
+    if (!button) return result;
+    const before = currentPreviewName(doc);
+    firePreviewInput(mode, win, button, forward, doc);
+    if (await waitPreviewChange(win, doc, before, 800)) {
+      method = mode;
+      result.method = mode;
+      result.moved = 1;
+      break;
+    }
+  }
+  if (method === 'none') return result;
+
+  for (let guard = 0; guard < 40; guard++) {
+    await wait(140);
+    const index = previewIndex(list, doc);
+    if (index < 0 || index === target) break;
+    const forward = target > index;
+    const button = buttonOf(forward);
+    if (!button) break;
+    const before = currentPreviewName(doc);
+    firePreviewInput(method, win, button, forward, doc);
+    if (!await waitPreviewChange(win, doc, before, 900)) break;
+    result.moved++;
+  }
+  return result;
+}
+/** 记录中间预览的真实结构，供诊断。 */
+function previewProbe(doc, entry) {
+  const selectors = ['.champion-splash-background', '.champion-preview', '.champion-skin-name',
+    '[class*="champion-splash"]', '[class*="splash"]'];
+  return {
+    splashPath: String(entry?.splashPath || '').slice(-80),
+    chromaPreviewPath: String(entry?.chromaPreviewPath || '').slice(-80),
+    nodes: selectors.map((selector) => {
+      let list = [];
+      try { list = deepQueryAll(doc, selector); } catch { /* ignore */ }
+      const first = list[0] || null;
+      return {
+        selector,
+        count: list.length,
+        cls: first ? String(first.className || '').slice(0, 60) : '',
+        bg: first ? String(first.style.backgroundImage || '').slice(-70) : '',
+      };
+    }),
+  };
+}
+
+/** 把中间大预览切到被点中的皮肤（客户端不接受未拥有选择，不会自己切）。 */
+function applyPreviewOverride(entry, item) {
+  try {
+    const doc = item?.ownerDocument || document;
+    const splash = entry?.splashPath || entry?.chromaPreviewPath || '';
+    const tile = (() => {
+      const node = item?.querySelector?.('[style*="background-image"]');
+      const match = String(node?.getAttribute('style') || '').match(/url\(([^)]+)\)/);
+      return match ? match[1].replace(/["']/g, '') : '';
+    })();
+    const target = deepQueryAll(doc, '.champion-splash-background')[0]
+      || deepQueryAll(doc, '[class*="champion-splash"]')[0];
+    const nameNode = deepQueryAll(doc, '.champion-skin-name')[0] || null;
+    if (!target && !nameNode) return;
+    if (!previewSaved) {
+      previewSaved = {
+        node: target || null,
+        background: target ? (target.style.backgroundImage || '') : '',
+        name: nameNode ? nameNode.textContent : '',
+      };
+    }
+    if (target) {
+      const url = splash || tile;
+      if (url) target.style.backgroundImage = `url("${url}")`;
+    }
+    if (nameNode && entry?.name) nameNode.textContent = entry.name;
+  } catch { /* ignore */ }
+}
+
+function clearPreviewOverride() {
+  if (!previewSaved) return;
+  try {
+    if (previewSaved.node) previewSaved.node.style.backgroundImage = previewSaved.background || '';
+    if (previewSaved.name !== null) {
+      const nameNode = deepQueryAll(document, '.champion-skin-name')[0];
+      if (nameNode) nameNode.textContent = previewSaved.name;
+    }
+  } catch { /* ignore */ }
+  previewSaved = null;
+}
+
+async function unlockItemSkin(item, doc, win, entry = null) {
+  try {
+    let skinId = entry?.id || 0;
+    if (!skinId) skinId = skinNumFromItem(item);
+    if (skinId > 0 && skinId < 1000) {
+      const championId = await currentChampionId(win);
+      if (championId > 0) skinId = championId * 1000 + skinId;
+    }
+    if (!skinId) return;
+    // 只上报意图：不写会话、不改界面、不拦事件，客户端点击行为保持原生。
+    writeSkinIntent(skinId, 0);
+    unlockLastResult = { at: Date.now(), id: skinId, ok: true, mode: 'intent-only' };
+    writeHookState({ phase: hookState.phase, unlock: unlockLastResult, unlockClicks });
+  } catch (error) {
+    unlockLastResult = { at: Date.now(), ok: false, error: String((error && error.message) || error) };
+    try { writeHookState({ phase: hookState.phase, unlock: unlockLastResult, unlockClicks }); } catch { /* ignore */ }
+  }
+}
+
+const UNLOCK_STYLE_ID = 'lga-skin-unlock-style';
+const unlockDocs = new WeakMap();
+let unlockProbe = null;
+let unlockClicks = [];
+let appliedItem = null;
+let previewSaved = null;
+let carouselCache = { at: 0, list: null };
+let carouselSample = null;
+
+/** 预取皮肤列表，供点击时同步判断归属。 */
+async function prefetchCarousel(win = window) {
+  if (Date.now() - carouselCache.at < 3000) return;
+  try {
+    const list = await fetchJsonFrom(win, '/lol-champ-select/v1/skin-carousel-skins');
+    if (Array.isArray(list)) {
+      carouselCache = { at: Date.now(), list };
+      if (!carouselSample && list.length > 0) {
+        carouselSample = list.slice(0, 8).map((entry) => ({
+          id: entry.id,
+          name: String(entry.name || '').slice(0, 18),
+          awUnlocked: entry.awUnlocked,
+          unlocked: entry.unlocked,
+          owned: entry.ownership ? entry.ownership.owned : undefined,
+          isBase: entry.isBase,
+          disabled: entry.disabled,
+        }));
+      }
+    }
+  } catch { /* 选人页外会 404，忽略 */ }
+}
+
+function findCarouselSkin(skinNum) {
+  const list = carouselCache.list;
+  // 缓存超过 5 秒视为不可信：宁可按已拥有放行，也不误拦正常切换。
+  if (!list || !skinNum || Date.now() - carouselCache.at > 5000) return null;
+  return list.find((entry) => entry && (entry.id % 1000) === skinNum) || null;
+}
+
+/** 只有明确“未拥有”才返回 true；字段缺失时按已拥有处理，交还客户端。 */
+function isLockedSkin(entry) {
+  if (!entry) return false;
+  // 只认语义明确的字段；awUnlocked 含义未确认，先不参与判断。
+  if (entry.unlocked === false) return true;
+  if (entry.ownership && entry.ownership.owned === false) return true;
+  if (entry.owned === false) return true;
+  return false;
+}
+
+/** 深度查询：穿透 shadow DOM（客户端组件大量使用 shadow root）。 */
+function deepQueryAll(root, selector, depth = 0) {
+  const results = [];
+  if (!root || depth > 6) return results;
+  let list;
+  try { list = root.querySelectorAll(selector); } catch { return results; }
+  for (const node of list) results.push(node);
+  let elements = [];
+  try { elements = root.querySelectorAll('*'); } catch { return results; }
+  for (const element of elements) {
+    if (results.length > 400) break;
+    if (element.shadowRoot) results.push(...deepQueryAll(element.shadowRoot, selector, depth + 1));
+  }
+  return results;
+}
+
+function findUnlockArea(event) {
+  try {
+    const path = typeof event.composedPath === 'function' ? event.composedPath() : [];
+    for (const node of path) {
+      if (node && node.nodeType === 1 && node.classList && node.classList.contains('unlock-skin-hit-area')) return node;
+    }
+  } catch { /* ignore */ }
+  const target = event.target instanceof Element ? event.target : null;
+  return target?.closest?.('.unlock-skin-hit-area') || null;
+}
+
+/** 把解锁用的样式注入指定文档（选人页可能在本帧，也可能在同源子帧）。 */
+function ensureUnlockStyle(doc) {
+  try {
+    let style = doc.getElementById(UNLOCK_STYLE_ID);
+    if (!style) {
+      style = doc.createElement('style');
+      style.id = UNLOCK_STYLE_ID;
+      (doc.head || doc.documentElement).appendChild(style);
+    }
+    style.textContent = 'body.lga-skin-unlock .unlock-skin-hit-area{background:transparent!important;opacity:0!important;pointer-events:none!important}'
+      + 'body.lga-skin-unlock .unlock-skin-hit-area img,body.lga-skin-unlock .unlock-skin-hit-area svg{opacity:0!important}'
+      + '#lga-skin-unlock-toast{position:fixed;top:12%;left:50%;transform:translateX(-50%);z-index:2147483000;'
+      + 'padding:8px 18px;border-radius:6px;background:rgba(12,16,24,.92);color:#fff;font-size:14px;'
+      + 'line-height:20px;pointer-events:none;box-shadow:0 4px 16px rgba(0,0,0,.35)}'
+      + '#lga-skin-unlock-toast[data-error="1"]{background:rgba(150,24,24,.94)}'
+      + '.skin-selection-item.lga-skin-applied{outline:2px solid #4ea1ff!important;outline-offset:-2px;border-radius:4px}';
+  } catch { /* ignore */ }
+}
+
+/** 在每个可访问窗口安装点击拦截；同一窗口换了文档会重新安装。 */
+function ensureUnlockFrame(win) {
+  if (!active || !win) return 'missing';
+  let doc;
+  try { doc = win.document; } catch { return 'blocked'; }
+  if (!doc || !doc.body) return 'nodoc';
+  const previous = unlockDocs.get(win);
+  if (previous === doc) {
+    try { doc.body.classList.toggle('lga-skin-unlock', readConfig().unlockLockedSkins); } catch { /* ignore */ }
+    return 'ok';
+  }
+  try {
+    doc.addEventListener('click', onUnlockSkinClick, true);
+    unlockDocs.set(win, doc);
+    doc.body.classList.toggle('lga-skin-unlock', readConfig().unlockLockedSkins);
+    ensureUnlockStyle(doc);
+    return 'ok';
+  } catch { return 'blocked'; }
+}
+
+/** 扫描 2 层窗口，返回每个窗口的安装状态和命中的锁按钮数量。 */
+function scanUnlockWindows(win, depth, prefix, results) {
+  const state = ensureUnlockFrame(win);
+  let areas = -1;
+  try { areas = deepQueryAll(win.document, '.unlock-skin-hit-area').length; } catch { /* ignore */ }
+  results.push(`${prefix}=${state}${areas >= 0 ? ':' + areas : ''}`);
+  if (depth >= 2) return;
+  let count = 0;
+  try { count = win.frames.length; } catch { return; }
+  for (let index = 0; index < count; index++) {
+    let child;
+    try { child = win.frames[index]; } catch { results.push(`${prefix}/${index}=blocked`); continue; }
+    scanUnlockWindows(child, depth + 1, `${prefix}/${index}`, results);
+  }
+}
+
 
 function pollManagedConfig() {
   if (!context?.visualControl || !active) return;
@@ -83,6 +799,7 @@ const defaults = {
   showBadges: true,
   showPlayerStats: true,
   showCounters: true,
+  unlockLockedSkins: true,
   tierMode: 'auto',
   hideNavigation: false,
   wallpaperUrl: '',
@@ -97,6 +814,7 @@ function readConfig() {
       showBadges: typeof saved?.showBadges === 'boolean' ? saved.showBadges : defaults.showBadges,
       showPlayerStats: saved?.showPlayerStats !== false,
       showCounters: saved?.showCounters !== false,
+      unlockLockedSkins: saved?.unlockLockedSkins !== false,
       tierMode: ['auto', ...Object.keys(MODE_NAMES)].includes(saved?.tierMode) ? saved.tierMode : 'auto',
       hideNavigation: saved?.hideNavigation === true,
       wallpaperUrl: saved?.wallpaperEnabled === false ? '' : saved?.wallpaperUrl === 'local' ? 'local' : validWallpaper(saved?.wallpaperUrl),
@@ -138,18 +856,24 @@ export function load() {
   if (active) return;
   active = true;
   lifecycle++;
+  writeHookState({ phase: 'load-start', frames: (() => { try { return window.frames.length; } catch { return -1; } })() });
   if (context?.visualControl) {
     pollManagedConfig();
     configTimer = window.setInterval(pollManagedConfig, 1000);
   } else mountPanel();
   applyVisuals();
   observer = new MutationObserver(() => {
-    if (!context?.visualControl && document.getElementById(ROOT_ID) !== mountedRoot) mountPanel();
-    scheduleBadgeInjection();
-    schedulePlayerInjection();
-    scheduleWallpaperSync();
-    suppressNativeChampionPreview();
-    if (counterHost && (!counterHost.isConnected || resolveChampionId(counterHost) !== counterChampion)) closeCounter();
+    if (visualFrame !== null) return;
+    visualFrame = scheduleVisualFrame(() => {
+      visualFrame = null;
+      if (!active) return;
+      if (!context?.visualControl && document.getElementById(ROOT_ID) !== mountedRoot) mountPanel();
+      scheduleBadgeInjection();
+      schedulePlayerInjection();
+      scheduleWallpaperSync();
+      suppressNativeChampionPreview();
+      if (counterHost && (!counterHost.isConnected || resolveChampionId(counterHost) !== counterChampion)) closeCounter();
+    });
   });
   observeDom();
   if (context?.socket?.observe) {
@@ -160,6 +884,8 @@ export function load() {
   }
   startCounters();
   startPlayerStats();
+  installSkinIntentHook();
+  document.addEventListener('click', onUnlockSkinClick, true);
   void detectMode();
   refreshTimer = window.setInterval(() => {
     void detectMode();
@@ -169,10 +895,17 @@ export function load() {
   window.addEventListener('beforeunload', unload);
   window.addEventListener('storage', onStorage);
   void reportRuntime();
+  window.setTimeout(() => { if (active) { ensureStyle(); showLoadedNotice(); } }, 2500);
 }
 
 export function unload() {
   active = false;
+  intentRestore?.();
+  intentRestore = null;
+  intentInstalled = false;
+  lastIntentSkinId = 0;
+  document.removeEventListener('click', onUnlockSkinClick, true);
+  document.getElementById(UNLOCK_TOAST_ID)?.remove();
   stopCounters();
   stopPlayerStats();
   stopWallpaper();
@@ -192,19 +925,30 @@ export function unload() {
   window.removeEventListener('storage', onStorage);
   observer?.disconnect();
   observer = null;
+  visualFrame?.();
+  visualFrame = null;
   document.getElementById(ROOT_ID)?.remove();
   mountedRoot = null;
   document.getElementById(STYLE_ID)?.remove();
   document.querySelectorAll(`[${BADGE_ATTR}]`).forEach((node) => node.remove());
   restorePositions();
-  document.body?.classList.remove('lga-wallpaper', 'lga-hide-navigation', 'lga-counters');
+  document.body?.classList.remove('lga-wallpaper', 'lga-hide-navigation', 'lga-counters', 'lga-skin-unlock');
   void reportRuntime();
 }
 
 function onStorage(event) { if (event.key === STORAGE_KEY) { syncPanel(); applyVisuals(); } }
 
+function scheduleVisualFrame(callback) {
+  if (typeof window.requestAnimationFrame === 'function') {
+    const id = window.requestAnimationFrame(callback);
+    return () => window.cancelAnimationFrame(id);
+  }
+  const id = window.setTimeout(callback, 16);
+  return () => window.clearTimeout(id);
+}
+
 function observeDom() {
-  observer?.observe(document.documentElement, {
+  observer?.observe(document.body ?? document.documentElement, {
     childList: true, subtree: true, attributes: true,
     attributeFilter: ['class', 'src', 'style', 'data-champion-id', 'data-champion-id-value', 'data-champion-id-string', 'champion-id', 'data-cell-id', 'cell-id', 'data-summoner-id', 'data-puuid', 'puuid', 'data-id'],
   });
@@ -257,7 +1001,7 @@ async function detectMode() {
     detectedQueue = '等待客户端登录或大厅就绪';
   } finally {
     modePending = false;
-    if (active && epoch === lifecycle) { refreshTiers(); updateStatus(); }
+    if (active && epoch === lifecycle) { refreshTiers(); prepareCounterData(); updateStatus(); }
   }
 }
 
@@ -455,6 +1199,7 @@ function runtimeSnapshot() {
     playerPanels: document.querySelectorAll(`[${PLAYER_ATTR}]`).length, playerError,
     entries: tierCache.size, updatedAt: tierUpdatedAt ? new Date(tierUpdatedAt).toISOString() : null,
     error: lastError || storageError,
+    skinIntent, unlock: unlockLastResult, unlockEnabled: readConfig().unlockLockedSkins, hookState,
   };
 }
 
@@ -494,7 +1239,9 @@ function applyVisuals() {
   const config = readConfig();
   document.body?.classList.toggle('lga-hide-navigation', config.hideNavigation);
   document.body?.classList.toggle('lga-counters', config.showCounters);
+  document.body?.classList.toggle('lga-skin-unlock', config.unlockLockedSkins);
   ensureStyle();
+  prepareCounterData();
   suppressNativeChampionPreview();
   if (!config.showCounters) closeCounter();
   applyWallpaper(config.wallpaperUrl);
@@ -569,7 +1316,59 @@ function ensureStyle() {
     [${PLAYER_ATTR}] .lga-party[data-group="1"] { color: #72ddcf; }
     [${PLAYER_ATTR}] .lga-party[data-group="2"] { color: #d1a1ff; }
     [${BADGE_ATTR}] { position: absolute; z-index: 8; padding: 1px 2px; border: 0; color: #ffd56a; background: transparent; font: 700 10px/1 Arial; pointer-events: none; filter: drop-shadow(0 1px 2px rgba(0,0,0,.95)); }
+    #${NOTICE_ID} { position: fixed; right: 18px; top: 18px; z-index: 2147483647; min-width: 236px; max-width: 340px; padding: 14px 16px; border: 1px solid #c9a227; border-radius: 10px; background: linear-gradient(160deg, rgba(10,22,34,.96), rgba(6,16,26,.96)); color: #f0e6d2; box-shadow: 0 10px 30px rgba(0,0,0,.55); font: 12px/1.5 "Microsoft YaHei", "Segoe UI", sans-serif; cursor: pointer; transition: opacity .5s ease, transform .5s ease; }
+    #${NOTICE_ID}.lga-loaded-fade { opacity: 0; transform: translateY(-6px); }
+    #${NOTICE_ID} .lga-loaded-title { margin-bottom: 8px; font-size: 13px; font-weight: 600; color: #e5c77b; }
+    #${NOTICE_ID} .lga-loaded-list { margin: 0; padding-left: 16px; color: #cfe3f2; }
+    #${NOTICE_ID} .lga-loaded-list li { margin: 2px 0; }
+    #${NOTICE_ID} .lga-loaded-tip { margin-top: 10px; color: #8fa7ba; font-size: 11px; }
+    /* 选人页解锁：未购买皮肤的锁标与暗罩在视觉上去掉，皮肤按钮改成直接选用。 */
+    body.lga-skin-unlock .skin-selection-carousel .skin-selection-item.disabled:after { content: none !important; background: none !important; }
+    body.lga-skin-unlock .skin-selection-carousel .skin-selection-item.disabled .skin-selection-thumbnail:after { opacity: 0 !important; }
+    body.lga-skin-unlock .skin-selection-carousel .skin-selection-item.disabled { background: #1e2328 !important; }
+    #${UNLOCK_TOAST_ID} { position: fixed; left: 50%; bottom: 170px; transform: translateX(-50%); z-index: 2147483647; padding: 6px 14px; border: 1px solid #3e8fbb; border-radius: 4px; background: #0a1b2de8; color: #eaf6ff; font: 12px/1.4 "Microsoft YaHei", Arial, sans-serif; pointer-events: none; box-shadow: 0 4px 14px #0009; }
+    #${UNLOCK_TOAST_ID}[data-error="1"] { border-color: #b84a4a; color: #ffd7d7; }
   `;
+}
+
+/** Startup notice: list what the plugin actually enabled for this launch. */
+function showLoadedNotice() {
+  if (!active || !document.body) return null;
+  try {
+    if (window.sessionStorage.getItem(NOTICE_SEEN_KEY)) return null;
+    window.sessionStorage.setItem(NOTICE_SEEN_KEY, '1');
+  } catch { /* storage can be unavailable; still show once per load */ }
+  if (document.getElementById(NOTICE_ID)) return null;
+  const config = readConfig();
+  const features = ['选人页皮肤解锁（皮肤 + 炫彩）', '皮肤选择上报（助手预挂载）'];
+  if (config.showBadges) features.push('段位徽章');
+  if (config.showPlayerStats) features.push('队友 KDA / 胜率');
+  if (config.showCounters) features.push('英雄计数面板');
+  if (config.hideNavigation) features.push('隐藏导航栏');
+  if (config.wallpaperUrl) features.push('自定义壁纸');
+  const node = document.createElement('div');
+  node.id = NOTICE_ID;
+  const title = document.createElement('div');
+  title.className = 'lga-loaded-title';
+  title.textContent = `sc助手视觉组件 v${VERSION} 已加载`;
+  const list = document.createElement('ul');
+  list.className = 'lga-loaded-list';
+  for (const feature of features) {
+    const item = document.createElement('li');
+    item.textContent = feature;
+    list.appendChild(item);
+  }
+  const tip = document.createElement('div');
+  tip.className = 'lga-loaded-tip';
+  tip.textContent = '点击关闭 · 每次启动提示一次';
+  node.append(title, list, tip);
+  node.addEventListener('click', () => node.remove());
+  document.body.appendChild(node);
+  window.setTimeout(() => {
+    node.classList.add('lga-loaded-fade');
+    window.setTimeout(() => node.remove(), 600);
+  }, 9000);
+  return node;
 }
 
 let badgeTimer = 0;
@@ -691,6 +1490,10 @@ async function fetchTierData(mode, force = false) {
       }
     }
     if (generation !== tierGeneration) return;
+    if (normalized === 'ranked') {
+      counterIndex = new Map(payload.data.map(item => [item.id, item]));
+      counterIndexAt = Date.now();
+    }
     tierCache = next;
     tierCacheMode = normalized;
     tierUpdatedAt = Date.now();
@@ -714,7 +1517,12 @@ const playerHistory = new Map();
 function startPlayerStats() {
   if (context?.socket?.observe) {
     try {
-      subscriptions.push(context.socket.observe('/lol-champ-select/v1/session', () => { void refreshPlayerSession(); }));
+      subscriptions.push(context.socket.observe('/lol-champ-select/v1/session', () => {
+      // 换英雄/换选人局时车盘内容会变，立即作废旧缓存并由下一轮扫描重取。
+      carouselCache = { at: 0, list: null };
+      void prefetchCarousel(window);
+      void refreshPlayerSession();
+    }));
     } catch { /* Polling is available on older loaders. */ }
   }
   playerPoll = window.setInterval(() => { void refreshPlayerSession(); }, 3000);
@@ -951,7 +1759,6 @@ function injectPlayerStats() {
   } finally { if (active) observeDom(); }
 }
 
-
 const COUNTER_ID = 'lol-game-assistant-counters';
 const COUNTER_ROLES = { top: '上路', jungle: '打野', mid: '中路', adc: '下路', support: '辅助' };
 let counterHost = null;
@@ -966,6 +1773,14 @@ let counterIndexPending = null;
 let counterIndexAt = 0;
 let counterPickPending = false;
 const counterCache = new Map();
+let counterShowTimer = 0;
+let counterPendingHost = null;
+
+function prepareCounterData() {
+  if (!active || !readConfig().showCounters || selectedMode() !== 'ranked') return;
+  // Warm shared prerequisites, not every champion's matchup endpoint.
+  void Promise.all([loadCounterCatalog(), loadCounterIndex()]).catch(() => {});
+}
 
 function startCounters() {
   document.addEventListener('play', onNativePreviewPlay, true);
@@ -998,6 +1813,9 @@ function suppressNativeChampionPreview() {
 }
 
 function closeCounter() {
+  window.clearTimeout(counterShowTimer);
+  counterShowTimer = 0;
+  counterPendingHost = null;
   window.clearTimeout(counterHideTimer);
   counterHideTimer = 0;
   counterGeneration++;
@@ -1008,8 +1826,11 @@ function closeCounter() {
 
 function onCounterKey(event) { if (event.key === 'Escape') closeCounter(); }
 function onCounterOut(event) {
-  if (!counterRoot) return;
-  if (counterRoot.contains(event.relatedTarget) || counterHost?.contains(event.relatedTarget)) return;
+  if (!counterRoot && !counterPendingHost) return;
+  if (counterRoot?.contains(event.relatedTarget) || counterHost?.contains(event.relatedTarget) || counterPendingHost?.contains(event.relatedTarget)) return;
+  window.clearTimeout(counterShowTimer);
+  counterShowTimer = 0;
+  counterPendingHost = null;
   window.clearTimeout(counterHideTimer);
   counterHideTimer = window.setTimeout(closeCounter, 350);
 }
@@ -1022,15 +1843,21 @@ function onCounterOver(event) {
   const championId = resolveChampionId(host);
   if (!championId) return;
   window.clearTimeout(counterHideTimer);
-  if (host === counterHost && championId === counterChampion) return;
+  if ((host === counterHost && championId === counterChampion) || host === counterPendingHost) return;
   closeCounter();
-  counterHost = host;
-  counterChampion = championId;
-  counterRoot = document.createElement('section');
-  counterRoot.id = COUNTER_ID;
-  counterRoot.setAttribute('aria-label', '英雄克制');
-  document.body.appendChild(counterRoot);
-  void renderCounter(championId);
+  counterPendingHost = host;
+  counterShowTimer = window.setTimeout(() => {
+    counterShowTimer = 0;
+    counterPendingHost = null;
+    if (!active || !readConfig().showCounters || !host.isConnected || resolveChampionId(host) !== championId) return;
+    counterHost = host;
+    counterChampion = championId;
+    counterRoot = document.createElement('section');
+    counterRoot.id = COUNTER_ID;
+    counterRoot.setAttribute('aria-label', '英雄克制');
+    document.body.appendChild(counterRoot);
+    void renderCounter(championId);
+  }, 1000);
 }
 
 function counterText(tag, text, className = '') {
@@ -1063,6 +1890,11 @@ async function loadCounterCatalog() {
 
 async function loadCounterIndex() {
   if (counterIndex && Date.now() - counterIndexAt < CACHE_TTL) return counterIndex;
+  // Tier badges already request this exact dataset; reuse their in-flight work.
+  if (!counterIndexPending && tierRequestMode === 'ranked' && tierPending) {
+    try { await tierPending; } catch { /* A separate hover request may retry. */ }
+    if (counterIndex && Date.now() - counterIndexAt < CACHE_TTL) return counterIndex;
+  }
   if (!counterIndexPending) {
     counterIndexPending = fetchJson('https://lol-api-champion.op.gg/api/global/champions/ranked?tier=gold_plus').then(payload => {
       if (!Array.isArray(payload?.data)) throw new Error('对位数据格式不兼容');
@@ -1111,8 +1943,6 @@ async function renderCounter(championId, requestedRole = '') {
       .sort((a, b) => (b.stats?.play || 0) - (a.stats?.play || 0));
     const role = requestedRole || String(positions[0]?.name || '').toLowerCase();
     if (!role) throw new Error('该英雄暂无分路克制数据');
-    const rows = await loadCounters(championId, role);
-    if (!current()) return;
     const name = catalog.get(championId) || `英雄 ${championId}`;
     const header = document.createElement('header');
     header.appendChild(counterText('strong', `${name} · 英雄克制`));
@@ -1127,6 +1957,12 @@ async function renderCounter(championId, requestedRole = '') {
     const close = counterText('button', '×'); close.type = 'button'; close.setAttribute('aria-label', '关闭英雄克制'); close.addEventListener('click', closeCounter);
     header.append(select, close);
     root.replaceChildren(header, counterText('div', `列表英雄对 ${name} 的对位胜率`, 'lga-counter-note'));
+    const loading = counterText('div', '加载对位数据…', 'lga-counter-note');
+    root.appendChild(loading);
+    positionCounter();
+    const rows = await loadCounters(championId, role);
+    if (!current()) return;
+    loading.remove();
     const status = counterText('div', ''); status.setAttribute('role', 'status');
     const addGroup = (title, values) => {
       root.appendChild(counterText('h4', title));

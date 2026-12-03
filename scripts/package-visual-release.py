@@ -22,6 +22,9 @@ def main():
     metadata = (ROOT / "loader/src-tauri/tauri.conf.json").read_bytes()
     loader_version = json.loads(metadata)["package"]["version"]
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    source_dirty = bool(subprocess.check_output(
+        ["git", "diff", "HEAD", "--name-only", "--ignore-submodules=untracked"], cwd=ROOT, text=True
+    ).strip())
     core = args.core.read_bytes()
     if not core.startswith(b"MZ"):
         raise ValueError("The core must be a compiled Windows DLL")
@@ -32,7 +35,8 @@ def main():
 
     def write_archive(name, files):
         manifest = {
-            "sourceCommit": commit, "pluginVersion": version, "loaderVersion": loader_version,
+            "sourceCommit": commit, "sourceDirty": source_dirty,
+            "pluginVersion": version, "loaderVersion": loader_version,
             "platform": "Windows x64" if any(p.endswith(".dll") for p in files) else "JavaScript plugin",
             "files": {p: hashlib.sha256(data).hexdigest() for p, data in sorted(files.items())},
         }

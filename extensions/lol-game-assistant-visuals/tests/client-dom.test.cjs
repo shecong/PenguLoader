@@ -28,7 +28,10 @@ async function fixture(t, options = {}) {
     const url = route.request().url();
     if (url.includes('/wallpaper.svg')) return route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="720"><rect width="1280" height="720" fill="#c33960"/></svg>' });
     if (url.includes('/broken-wallpaper.png')) return route.fulfill({ status: 404, body: '' });
-    if (url.includes('/champion-summary.json')) return route.fulfill({ json: [ { id: 1, name: '安妮' }, { id: 2, name: '奥拉夫' }, { id: 3, name: '加里奥' } ] });
+    if (url.includes('/champion-summary.json')) {
+      options.catalogRequests = (options.catalogRequests || 0) + 1;
+      return route.fulfill({ json: [ { id: 1, name: '安妮' }, { id: 2, name: '奥拉夫' }, { id: 3, name: '加里奥' } ] });
+    }
     if (url.includes('/session/actions/')) {
       (options.patches ||= []).push({ url, method: route.request().method(), body: route.request().postDataJSON() });
       return route.fulfill({ status: options.patchError ? 409 : 204, body: '' });
@@ -500,6 +503,58 @@ test('counter hover separates matchup directions, filters bad samples, caches an
   await page.locator(`${counterPanel} select`).selectOption('top');
   await page.waitForSelector(`${counterPanel} button[data-champion-id="2"]`);
   assert.equal(options.counterRequests, 2);
+  assert.deepEqual(errors, []);
+});
+
+test('counter loading card stays responsive while matchup data is slow', async t => {
+  let release;
+  const options = { counterGate: new Promise(resolve => { release = resolve; }) };
+  const { page, errors } = await counterFixture(t, options);
+  t.after(() => release());
+  await page.locator('#hero').hover();
+  await page.locator(`${counterPanel} select`).waitFor({ state: 'visible', timeout: 2500 });
+  assert.match(await page.locator(counterPanel).textContent(), /安妮.*加载对位数据/);
+  assert.equal(await page.locator(`${counterPanel} button[data-champion-id]`).count(), 0);
+  await page.getByRole('button', { name: '关闭英雄克制', exact: true }).click();
+  assert.equal(await page.locator(counterPanel).count(), 0);
+  release();
+  await page.waitForTimeout(100);
+  assert.equal(await page.locator(counterPanel).count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+test('counter prerequisites warm before hovering and reuse the tier index request', async t => {
+  const options = { managed: { showBadges: true } };
+  const { page, errors, requests } = await counterFixture(t, options);
+  await page.waitForSelector(badge);
+  assert.equal(options.catalogRequests, 1);
+  assert.equal(requests(), 1);
+  assert.equal(options.counterRequests || 0, 0);
+  await page.locator('#hero').hover();
+  await page.waitForSelector(`${counterPanel} button[data-champion-id="2"]`);
+  assert.equal(requests(), 1);
+  assert.equal(options.catalogRequests, 1);
+  assert.deepEqual(errors, []);
+});
+
+test('brief champion hover and unloading cancel the pending counter popup', async t => {
+  const options = {};
+  const { page, errors } = await counterFixture(t, options);
+  await page.evaluate(() => {
+    const hero = document.querySelector('#hero');
+    hero.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+    hero.dispatchEvent(new MouseEvent('mouseout', { bubbles: true, relatedTarget: document.body }));
+  });
+  await page.waitForTimeout(1200);
+  assert.equal(await page.locator(counterPanel).count(), 0);
+  assert.equal(options.counterRequests || 0, 0);
+  await page.evaluate(() => {
+    document.querySelector('#hero').dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+    window.plugin.unload();
+  });
+  await page.waitForTimeout(1200);
+  assert.equal(await page.locator(counterPanel).count(), 0);
+  assert.equal(options.counterRequests || 0, 0);
   assert.deepEqual(errors, []);
 });
 
