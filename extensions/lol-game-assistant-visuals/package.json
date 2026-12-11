@@ -1,6 +1,6 @@
 {
   "name": "lol-game-assistant-visuals",
-  "version": "0.6.4",
+  "version": "0.6.37",
   "private": true,
   "scripts": {
     "test": "node --test tests/*.test.cjs",

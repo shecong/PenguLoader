@@ -15,7 +15,7 @@ const BADGE_ATTR = 'data-lol-game-assistant-tier-badge';
 const POSITION_ATTR = 'data-lol-game-assistant-original-position';
 const NOTICE_ID = 'lol-game-assistant-loaded-notice';
 const NOTICE_SEEN_KEY = 'lol-game-assistant.notice.shown.v1';
-const VERSION = '0.6.4';
+const VERSION = '0.6.37';
 const SKIN_INTENT_FILE = 'skin-intent.json';
 let managedConfig = null;
 let managedText = '';
@@ -78,6 +78,35 @@ function isSkinSelectionRequest(method, url) {
   return method === 'PATCH' && String(url || '').includes('/lol-champ-select/v1/session/my-selection');
 }
 
+function isCarouselRequest(url) {
+  return String(url || '').includes('/lol-champ-select/v1/skin-carousel-skins');
+}
+
+/** 把所有皮肤/炫彩标记为已解锁；客户端按这个数据决定锁图标和点击行为。 */
+function unlockCarouselPayload(data) {
+  const mark = (entry) => {
+    if (!entry || typeof entry !== 'object') return;
+    entry.unlocked = true;
+    entry.awUnlocked = true;
+    if (entry.ownership && typeof entry.ownership === 'object') entry.ownership.owned = true;
+    if (Array.isArray(entry.childSkins)) entry.childSkins.forEach(mark);
+  };
+  if (Array.isArray(data)) data.forEach(mark);
+  else if (data && typeof data === 'object') {
+    mark(data);
+    if (Array.isArray(data.skins)) data.skins.forEach(mark);
+  }
+  return data;
+}
+
+function patchCarouselJson(text) {
+  if (!readConfig().unlockLockedSkins) return text;
+  try {
+    const data = JSON.parse(text);
+    return JSON.stringify(unlockCarouselPayload(data));
+  } catch { return text; }
+}
+
 function installIntoWindow(win) {
   if (!win) return 'missing';
   let xhr = null;
@@ -101,12 +130,36 @@ function installIntoWindow(win) {
       try {
         this.__lgaIntentMethod = String(method || '').toUpperCase();
         this.__lgaIntentUrl = String(url || '');
+        logRequest(this.__lgaIntentMethod, this.__lgaIntentUrl);
       } catch { /* ignore */ }
       return originalOpen.call(this, method, url, ...rest);
     };
     const patchedSend = function (body) {
       try {
         if (isSkinSelectionRequest(this.__lgaIntentMethod, this.__lgaIntentUrl)) captureIntentBody(body);
+      } catch { /* ignore */ }
+      try {
+        if (String(this.__lgaIntentMethod || '').toUpperCase() === 'GET' &&
+            isCarouselRequest(this.__lgaIntentUrl) && !this.__lgaCarouselPatched) {
+          if (!win.__lgaInternal) clientCarouselHits++;
+          this.__lgaCarouselPatched = true;
+          const xhr = this;
+          for (const property of ['responseText', 'response']) {
+            try {
+              const descriptor = Object.getOwnPropertyDescriptor(XMLHttpRequest.prototype, property);
+              if (!descriptor || typeof descriptor.get !== 'function') continue;
+              Object.defineProperty(xhr, property, {
+                configurable: true,
+                get() {
+                  const value = descriptor.get.call(this);
+                  if (typeof value === 'string') return patchCarouselJson(value);
+                  if (value && typeof value === 'object') return unlockCarouselPayload(value);
+                  return value;
+                },
+              });
+            } catch { /* ignore */ }
+          }
+        }
       } catch { /* ignore */ }
       return originalSend.call(this, body);
     };
@@ -118,13 +171,33 @@ function installIntoWindow(win) {
   if (currentFetch) {
     const originalFetch = currentFetch;
     const patchedFetch = function (input, init) {
+      let url = '';
+      let method = 'GET';
       try {
-        const url = typeof input === 'string' ? input : (input && input.url) || '';
-        const method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
-        // Request 对象的 body 只能异步读取；客户端当前始终把 JSON 放在 init.body。
+        url = typeof input === 'string' ? input : (input && input.url) || '';
+        method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+        logRequest(method, url);
         if (isSkinSelectionRequest(method, url)) captureIntentBody(init && init.body);
       } catch { /* ignore */ }
-      return originalFetch.apply(win, arguments);
+      const result = originalFetch.apply(win, arguments);
+      if (!isCarouselRequest(url) || !readConfig().unlockLockedSkins ||
+          !result || typeof result.then !== 'function') return result;
+      return result.then(async (response) => {
+        try {
+          const text = await response.clone().text();
+          const body = patchCarouselJson(text);
+          const ResponseCtor = (win && win.Response) || Response;
+          const headers = {};
+          try { response.headers.forEach((value, key) => { headers[key] = value; }); } catch { /* ignore */ }
+          carouselPatched++;
+          if (!win.__lgaInternal) clientCarouselHits++;
+          return new ResponseCtor(body, {
+            status: response.status,
+            statusText: response.statusText,
+            headers,
+          });
+        } catch { return response; }
+      });
     };
     if (tryDefine(win, 'fetch', patchedFetch)) next.fetch = patchedFetch; else errors.push('fetch');
   } else {
@@ -158,10 +231,74 @@ function installSkinIntentHook() {
     try { scanUnlockWindows(window, 0, 'top', unlockFrames); }
     catch (error) { unlockFrames.push('error:' + String((error && error.message) || error)); }
     void prefetchCarousel(window);
+    const chromaElements = [];
+    const dumpStyle = (win, node) => {
+      const pick = (style) => ({
+        bg: String(style.backgroundImage || '').slice(-48),
+        color: String(style.backgroundColor || ''),
+        mask: String(style.maskImage || '').slice(-40),
+        wmask: String(style.webkitMaskImage || '').slice(-48),
+        content: String(style.content || '').slice(0, 60),
+      });
+      let out = {};
+      try {
+        out.own = pick(win.getComputedStyle(node));
+        out.before = pick(win.getComputedStyle(node, '::before'));
+        out.after = pick(win.getComputedStyle(node, '::after'));
+      } catch { /* ignore */ }
+      return out;
+    };
+    const parentChain = (node) => {
+      const chain = [];
+      let current = node;
+      for (let i = 0; i < 3 && current; i++) {
+        chain.push(String(current.className || current.tagName || '').slice(0, 40));
+        current = current.parentElement;
+      }
+      return chain;
+    };
+    const collectChroma = (win, prefix, depth) => {
+      if (!win || depth > 2 || chromaElements.length > 18) return;
+      try {
+        const doc = win.document;
+        const nodes = deepQueryAll(doc, '[class*="chroma"], [class*="Chroma"]');
+        for (const node of nodes.slice(0, 12)) {
+          const rect = node.getBoundingClientRect();
+          const entry = {
+            frame: prefix,
+            tag: node.tagName,
+            cls: String(node.className || '').slice(0, 46),
+            rect: [Math.round(rect.x), Math.round(rect.y), Math.round(rect.width), Math.round(rect.height)],
+            style: dumpStyle(win, node),
+            chain: parentChain(node),
+            html: String(node.outerHTML || '').slice(0, 260),
+          };
+          try {
+            const hit = doc.elementsFromPoint?.(rect.x + rect.width / 2, rect.y + rect.height / 2) || [];
+            entry.hit = hit.slice(0, 3).map((item) => String(item.className || item.tagName || '').slice(0, 40));
+          } catch { /* ignore */ }
+          chromaElements.push(entry);
+        }
+      } catch { /* blocked */ }
+      let count = 0;
+      try { count = win.frames.length; } catch { return; }
+      for (let i = 0; i < count; i++) {
+        let child = null;
+        try { child = win.frames[i]; } catch { continue; }
+        collectChroma(child, prefix + '/' + i, depth + 1);
+      }
+    };
+    try { collectChroma(window, 'top', 0); } catch { /* ignore */ }
+    try {
+      // 清掉之前注入的遮罩色块与自绘条，恢复客户端原样。
+      for (const node of document.querySelectorAll('.lga-chroma-cover')) node.remove();
+      document.getElementById('lga-chroma-strip')?.remove();
+      document.getElementById('lga-inline-chromas')?.remove();
+    } catch { /* ignore */ }
     writeHookState({
-      phase: 'scan', windows: results, unlockFrames,
+      phase: 'scan', windows: results, unlockFrames, chromaElements,
       unlock: unlockLastResult || null, unlockProbe, unlockClicks,
-      carouselKeys: carouselSample,
+      carouselKeys: carouselSample, carouselPatched, clientCarouselHits, requestLog,
       matched: intentMatches, rejected: intentRejected, lastMatch: intentLastMatch || null,
     });
   };
@@ -240,21 +377,27 @@ async function resolveViewedSkin(doc = document, win = window) {
   return null;
 }
 
-async function selectChampionSkin(win, skinId) {
+async function selectChampionSkin(win, skinId, chromaId = 0) {
   const sender = win && typeof win.fetch === 'function' ? win.fetch : fetch;
+  const body = chromaId > 0
+    ? { selectedSkinId: skinId, selectedChromaId: chromaId }
+    : { selectedSkinId: skinId };
   const response = await sender.call(win || undefined, '/lol-champ-select/v1/session/my-selection', {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ selectedSkinId: skinId }),
+    body: JSON.stringify(body),
   });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
 }
 
 async function fetchJsonFrom(win, url, options = {}) {
   if (!win || typeof win.fetch !== 'function') return fetchJson(url, options);
-  const response = await win.fetch.call(win, url, options);
-  if (!response.ok) throw new Error(`请求失败：HTTP ${response.status}`);
-  return response.status === 204 ? null : await response.json();
+  win.__lgaInternal = (win.__lgaInternal || 0) + 1;
+  try {
+    const response = await win.fetch.call(win, url, options);
+    if (!response.ok) throw new Error(`请求失败：HTTP ${response.status}`);
+    return response.status === 204 ? null : await response.json();
+  } finally { win.__lgaInternal = Math.max(0, (win.__lgaInternal || 1) - 1); }
 }
 
 function showUnlockToast(text, error = false) {
@@ -327,6 +470,16 @@ function recordUnlockClick(event, handled, item = null) {
   } catch { /* ignore */ }
 }
 
+function findChromaButton(event) {
+  try {
+    const path = typeof event.composedPath === 'function' ? event.composedPath() : [];
+    for (const node of path) {
+      if (node && node.nodeType === 1 && node.classList && node.classList.contains('chroma-button')) return node;
+    }
+  } catch { /* ignore */ }
+  return null;
+}
+
 function findSkinItem(event) {
   try {
     const path = typeof event.composedPath === 'function' ? event.composedPath() : [];
@@ -364,6 +517,14 @@ function onUnlockSkinClick(event) {
       && (node.classList.contains('skin-selection-button') || node.classList.contains('lol-uikit-arrow-button')));
   } catch { /* ignore */ }
   if (onArrow) clearPreviewOverride();
+  const chromaButton = findChromaButton(event);
+  if (chromaButton) {
+    recordUnlockClick(event, true);
+    const doc = chromaButton.ownerDocument || document;
+    const win = doc.defaultView || window;
+    void unlockChroma(chromaButton, doc, win);
+    return;
+  }
   const item = findSkinItem(event);
   if (item) {
     const skinNum = skinNumFromItem(item);
@@ -585,6 +746,84 @@ function clearPreviewOverride() {
   previewSaved = null;
 }
 
+/** 点炫彩：取当前预览皮肤的 childSkins，按按钮位置对出 chromaId。 */
+async function unlockChroma(button, doc, win) {
+  try {
+    let list = carouselCache.list;
+    try { list = await fetchJsonFrom(win, '/lol-champ-select/v1/skin-carousel-skins'); } catch { /* 用量缓存 */ }
+    if (Array.isArray(list)) carouselCache = { at: Date.now(), list };
+    if (!Array.isArray(list) || list.length === 0) return;
+    const shown = currentPreviewName(doc);
+    let entry = list.find((item) => normalizeSkinName(item?.name) === shown) || null;
+    if (!entry) {
+      const index = previewIndex(list, doc);
+      entry = index >= 0 ? list[index] : null;
+    }
+    if (!entry) return;
+    const children = Array.isArray(entry.childSkins) ? entry.childSkins : [];
+    const buttons = deepQueryAll(doc, '.chroma-button');
+    const index = buttons.indexOf(button);
+    const chroma = index >= 0 ? children[index] : null;
+    try { button.__lgaChromaPreview = String(chroma?.chromaPreviewPath || chroma?.chromaPath || ''); }
+    catch { /* ignore */ }
+    const skinId = Number(entry.id) || 0;
+    const chromaId = Number(chroma?.id) || 0;
+    if (!skinId) return;
+    writeSkinIntent(skinId, chromaId);
+    // 和客户端自己点已拥有炫彩一样写会话，界面才会真正切过去。
+    let httpError = '';
+    try { await selectChampionSkin(win, skinId, chromaId); }
+    catch (error) { httpError = String((error && error.message) || error); }
+    unlockLastResult = { at: Date.now(), id: skinId, chromaId, ok: !httpError, mode: 'chroma-patch', error: httpError };
+    try {
+      const probe = {
+        index,
+        buttons: buttons.length,
+        children: children.slice(0, 8).map((child) => ({ id: child?.id, name: String(child?.name || '').slice(0, 12), unlocked: child?.unlocked })),
+        button: {
+          cls: String(button.className || '').slice(0, 60),
+          bg: String((button.querySelector?.('[style*="background-image"]')?.getAttribute('style') || '')).slice(-70),
+          html: String(button.outerHTML || '').slice(0, 420),
+          inner: String(button.innerHTML || '').slice(0, 900),
+          styles: (() => {
+            try {
+              const view = button.ownerDocument.defaultView;
+              const pick = (style) => ({
+                bg: String(style.backgroundImage || '').slice(-70),
+                mask: String(style.maskImage || '').slice(-50),
+                webkitMask: String(style.webkitMaskImage || '').slice(-70),
+                content: String(style.content || '').slice(0, 160),
+              });
+              const own = pick(view.getComputedStyle(button));
+              const before = pick(view.getComputedStyle(button, '::before'));
+              const after = pick(view.getComputedStyle(button, '::after'));
+              const children = [];
+              let nodes = [];
+              try { nodes = Array.from(button.querySelectorAll('*')); } catch { /* ignore */ }
+              for (const node of nodes.slice(0, 8)) {
+                const cls = String(node.className || '').slice(0, 28);
+                children.push({
+                  cls,
+                  own: pick(view.getComputedStyle(node)),
+                  before: pick(view.getComputedStyle(node, '::before')),
+                  after: pick(view.getComputedStyle(node, '::after')),
+                });
+              }
+              return { own, before, after, children };
+            } catch { return null; }
+          })(),
+          child: (() => { try { return JSON.stringify(chroma || {}).slice(0, 500); } catch { return ''; } })(),
+        },
+      };
+      if (unlockClicks.length > 0) unlockClicks[unlockClicks.length - 1].chromaProbe = probe;
+    } catch { /* ignore */ }
+    writeHookState({ phase: hookState.phase, unlock: unlockLastResult, unlockClicks });
+  } catch (error) {
+    unlockLastResult = { at: Date.now(), ok: false, error: String((error && error.message) || error) };
+    try { writeHookState({ phase: hookState.phase, unlock: unlockLastResult, unlockClicks }); } catch { /* ignore */ }
+  }
+}
+
 async function unlockItemSkin(item, doc, win, entry = null) {
   try {
     let skinId = entry?.id || 0;
@@ -611,6 +850,17 @@ let unlockClicks = [];
 let appliedItem = null;
 let previewSaved = null;
 let carouselCache = { at: 0, list: null };
+let carouselPatched = 0;
+let clientCarouselHits = 0;
+let requestLog = [];
+function logRequest(method, url) {
+  try {
+    const text = String(url || '');
+    if (!/champ-select|champion|inventory|loot|store/i.test(text)) return;
+    requestLog.push(String(method || 'GET') + ' ' + text.slice(0, 90));
+    if (requestLog.length > 14) requestLog.shift();
+  } catch { /* ignore */ }
+}
 let carouselSample = null;
 
 /** 预取皮肤列表，供点击时同步判断归属。 */
@@ -849,6 +1099,15 @@ function validWallpaper(value) {
 /** Pengu calls init before League client scripts: keep only the context, no DOM work. */
 export function init(penguContext) {
   context = penguContext;
+  // 客户端脚本会缓存 fetch/XHR 引用，必须在这里（脚本执行前）就装上钩子。
+  try { installIntoWindow(window); } catch { /* ignore */ }
+  try {
+    let count = 0;
+    try { count = window.frames.length; } catch { /* ignore */ }
+    for (let index = 0; index < count; index++) {
+      try { installIntoWindow(window.frames[index]); } catch { /* ignore */ }
+    }
+  } catch { /* ignore */ }
 }
 
 /** Pengu calls load after the client window is available. */
@@ -884,6 +1143,7 @@ export function load() {
   }
   startCounters();
   startPlayerStats();
+  // 炫彩 UI 全部交还客户端，插件不再绘制。
   installSkinIntentHook();
   document.addEventListener('click', onUnlockSkinClick, true);
   void detectMode();
